@@ -29,7 +29,6 @@ import {
   TRADE_ROLE_NAME,
   TRADER_ROLE_NAME,
   TRADE_CATEGORY_ID,
-  LEVEL_UP_CHANNEL_ID,
   LOW_EXP_CHANNEL_IDS,
   COINS_PER_PIP,
   V2,
@@ -58,17 +57,7 @@ import {
   buildCalcModal,
   buildCalcResultBox,
 } from "./shop.js";
-import {
-  MAX_LEVEL,
-  NORMAL_EXP_COOLDOWN_MS,
-  LOW_EXP_COOLDOWN_MS,
-  expCooldowns,
-  getLevelInfo,
-  syncLevelRoles,
-  buildLevelUpBox,
-  handleYapperActivity,
-  cleanupInactiveYappers,
-} from "./leveling.js";
+import { handleYapperActivity, cleanupInactiveYappers } from "./leveling.js";
 import { acceptedTrades, buildTradePanel, buildTradeList, createTradeChannel } from "./trading.js";
 import {
   getBirthdayData,
@@ -81,7 +70,6 @@ import {
 } from "./birthday.js";
 import { createLeaderboardSystem } from "./leaderboard.js";
 import { createRumbleSystem } from "./rumble.js";
-import { createGiveawaySystem } from "./giveaway.js";
 import { generateWheelGif } from "./wheelspin.js";
 
 const token = process.env.DISCORD_TOKEN;
@@ -117,12 +105,9 @@ const {
   saveLeaderboardConfig,
   generateLeaderboardImage,
   buildLeaderboardBox,
-  generateRankCard,
-} = createLeaderboardSystem({ client, wallets, getWallet, getLevelInfo, MAX_LEVEL });
+} = createLeaderboardSystem({ client, wallets });
 
 const { rumbleMap, rumbleOpenBox, createRumble } = createRumbleSystem({ getWallet });
-const { giveawayGames, saveGiveaways, giveawayBox, createGiveaway, rerollGiveaway, resumeGiveaways } =
-  createGiveawaySystem({ client });
 
 // ================= WHEEL SPIN LOBBY =================
 const spinGames = new Map();
@@ -174,14 +159,13 @@ client.once(Events.ClientReady, async (c) => {
     console.error("Gagal mendaftarkan slash commands:", error);
   }
 
-  resumeGiveaways();
-
   // Auto-update leaderboard setiap 30 minit
   cron.schedule(
     "*/30 * * * *",
     async () => {
       const configs = await getLeaderboardConfigs();
       for (const [category, cfg] of Object.entries(configs)) {
+        if (!LEADERBOARD_CATEGORIES[category]) continue;
         if (!cfg?.channelId || !cfg?.messageId) continue;
         try {
           const channel = await client.channels.fetch(cfg.channelId).catch(() => null);
@@ -204,8 +188,10 @@ client.once(Events.ClientReady, async (c) => {
     { timezone: "Asia/Kuala_Lumpur" }
   );
 
+  // Semakan Murai Yappers setiap jam
   cron.schedule("0 * * * *", () => cleanupInactiveYappers(client));
 
+  // Semakan harian Birthday Corner
   cron.schedule(
     "0 0 * * *",
     async () => {
@@ -219,35 +205,35 @@ client.once(Events.ClientReady, async (c) => {
     { timezone: "Asia/Kuala_Lumpur" }
   );
 
+  // Auto-reset bulanan (Sponsor Bulanan sahaja)
   cron.schedule(
     "0 0 1 * *",
     async () => {
       try {
         console.log("Memulakan proses auto-reset bulanan...");
         for (const [, data] of wallets.entries()) {
-          data.exp = 0;
           data.sponsorMonthly = 0;
         }
         const configs = await getLeaderboardConfigs();
-        for (const category of ["exp", "sponsor"]) {
-          const cfg = configs[category];
-          if (!cfg?.channelId || !cfg?.messageId) continue;
+        const cfg = configs.sponsor;
+        if (cfg?.channelId && cfg?.messageId) {
           const channel = await client.channels.fetch(cfg.channelId).catch(() => null);
-          if (!channel) continue;
-          await channel
-            .send(`🎉 **${LEADERBOARD_CATEGORIES[category].label} telah tamat! Papan telah diset semula untuk bulan baharu. Semoga berjaya!** 🌸`)
-            .catch(() => {});
-          const message = await channel.messages.fetch(cfg.messageId).catch(() => null);
-          if (message) {
-            const attachment = await generateLeaderboardImage(category);
-            await message
-              .edit({
-                components: [buildLeaderboardBox(category, "Bulan Baharu • Papan telah diset semula")],
-                files: [attachment],
-                attachments: [],
-                flags: V2,
-              })
+          if (channel) {
+            await channel
+              .send(`🎉 **${LEADERBOARD_CATEGORIES.sponsor.label} telah tamat! Papan telah diset semula untuk bulan baharu. Semoga berjaya!** 🌸`)
               .catch(() => {});
+            const message = await channel.messages.fetch(cfg.messageId).catch(() => null);
+            if (message) {
+              const attachment = await generateLeaderboardImage("sponsor");
+              await message
+                .edit({
+                  components: [buildLeaderboardBox("sponsor", "Bulan Baharu • Papan telah diset semula")],
+                  files: [attachment],
+                  attachments: [],
+                  flags: V2,
+                })
+                .catch(() => {});
+            }
           }
         }
         console.log("✅ Reset bulanan selesai!");
@@ -335,38 +321,10 @@ client.on(Events.MessageCreate, async (message) => {
     return;
   }
 
-  const isLowExpChannel = LOW_EXP_CHANNEL_IDS.has(message.channel.id);
-  if (message.member && !isLowExpChannel) {
+  // Active Role (Murai Yappers) sahaja — abaikan channel bot/game
+  const isIgnoredChannel = LOW_EXP_CHANNEL_IDS.has(message.channel.id);
+  if (message.member && !isIgnoredChannel) {
     handleYapperActivity(message.member).catch(() => {});
-  }
-
-  const now = Date.now();
-  const cooldownMs = isLowExpChannel ? LOW_EXP_COOLDOWN_MS : NORMAL_EXP_COOLDOWN_MS;
-  const lastExp = expCooldowns.get(message.author.id) || 0;
-
-  if (now - lastExp >= cooldownMs) {
-    expCooldowns.set(message.author.id, now);
-    const w = getWallet(message.author.id);
-    const oldLvl = getLevelInfo(w.exp).level;
-    const gain = isLowExpChannel ? Math.floor(Math.random() * 4) + 3 : Math.floor(Math.random() * 11) + 15;
-
-    w.exp += gain;
-    w.expTotal = (w.expTotal || 0) + gain;
-    const newLvl = getLevelInfo(w.exp).level;
-
-    if (newLvl > oldLvl && message.member) {
-      if (newLvl >= 10) syncLevelRoles(message.member, newLvl).catch(() => {});
-      const lvlChannel = await client.channels.fetch(LEVEL_UP_CHANNEL_ID).catch(() => null);
-      if (lvlChannel?.isTextBased()) {
-        await lvlChannel
-          .send({
-            components: [buildLevelUpBox(message.member, newLvl, w.exp)],
-            flags: V2,
-            allowedMentions: { users: [message.author.id] },
-          })
-          .catch(() => {});
-      }
-    }
   }
 });
 
@@ -389,13 +347,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
           flags: V2_EPHEMERAL,
           allowedMentions: NO_PING,
         });
-      }
-
-      if (name === "myrank") {
-        await interaction.deferReply();
-        const target = interaction.options.getUser("user") || interaction.user;
-        const card = await generateRankCard(target);
-        return interaction.editReply({ files: [card] });
       }
 
       if (name === "petals") {
@@ -550,7 +501,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
         await interaction.deferReply({ ephemeral: true });
         const category = interaction.options.getString("category");
-        const meta = LEADERBOARD_CATEGORIES[category] || LEADERBOARD_CATEGORIES.exp;
+        const meta = LEADERBOARD_CATEGORIES[category] || LEADERBOARD_CATEGORIES.petals;
         const msg = await interaction.channel.send({ components: [txt(`📊 **${meta.label} sedang dijana... Sila tunggu sebentar.**`)], flags: V2 });
         await saveLeaderboardConfig(category, interaction.channel.id, msg.id);
         try {
@@ -563,28 +514,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
           console.error("Leaderboard generation error:", err);
           return interaction.editReply({ content: `❌ Ralat semasa menjana gambar leaderboard: ${err.message}` });
         }
-      }
-
-      if (name === "reset-leaderboard") {
-        if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
-        await interaction.deferReply({ ephemeral: true });
-        for (const [, data] of wallets.entries()) data.exp = 0;
-        const configs = await getLeaderboardConfigs();
-        const expCfg = configs.exp;
-        if (expCfg?.channelId && expCfg?.messageId) {
-          const channel = await client.channels.fetch(expCfg.channelId).catch(() => null);
-          const message = await channel?.messages.fetch(expCfg.messageId).catch(() => null);
-          if (message) {
-            const attachment = await generateLeaderboardImage("exp");
-            await message.edit({
-              components: [buildLeaderboardBox("exp", "EXP telah diset semula ke 0")],
-              files: [attachment],
-              attachments: [],
-              flags: V2,
-            });
-          }
-        }
-        return interaction.editReply({ content: "✅ Berjaya mereset semua EXP ahli kepada 0 dan mengemaskini paparan EXP Leaderboard!" });
       }
 
       if (name === "embed-builder") {
@@ -620,28 +549,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
         imageBox.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(imageUrl.trim())));
         await targetChannel.send({ components: [imageBox], flags: V2 });
         return interaction.reply({ content: "✅ Gambar berjaya dihantar!", ephemeral: true });
-      }
-
-      if (name === "giveaway") {
-        if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
-        const imageUrl = interaction.options.getString("image_url");
-        if (imageUrl && !isUrl(imageUrl)) return interaction.reply({ content: "❌ Link gambar tidak sah. Mesti bermula dengan https://", ephemeral: true });
-        await createGiveaway(interaction.channel, {
-          prize: interaction.options.getString("prize"),
-          durationMins: interaction.options.getInteger("duration"),
-          winnersCount: interaction.options.getInteger("winners") ?? 1,
-          requiredRoleId: interaction.options.getRole("required_role")?.id || null,
-          imageUrl,
-          hostId: interaction.user.id,
-        });
-        return interaction.reply({ content: "✅ Giveaway berjaya dimulakan!", ephemeral: true });
-      }
-
-      if (name === "giveaway-reroll") {
-        if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
-        await interaction.deferReply({ ephemeral: true });
-        const result = await rerollGiveaway(interaction.options.getString("message_id").trim(), interaction.options.getInteger("count") ?? 1);
-        return interaction.editReply({ content: result.ok ? `✅ Berjaya reroll ${result.count} pemenang!` : `❌ ${result.error}` });
       }
 
       if (name === "spin") {
@@ -756,20 +663,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
           )
         );
         return interaction.showModal(modal);
-      }
-
-      if (id === "join_giveaway") {
-        await interaction.deferReply({ ephemeral: true });
-        const game = giveawayGames.get(interaction.message.id);
-        if (!game || game.ended) return interaction.editReply({ content: "❌ Giveaway ini sudah tamat." });
-        if (game.requiredRoleId && !interaction.member?.roles?.cache?.has(game.requiredRoleId)) {
-          return interaction.editReply({ content: `❌ Anda perlukan role <@&${game.requiredRoleId}> untuk menyertai giveaway ini.` });
-        }
-        if (game.participants.includes(interaction.user.id)) return interaction.editReply({ content: "⚠️ Anda sudah menyertai giveaway ini!" });
-        game.participants.push(interaction.user.id);
-        saveGiveaways();
-        await interaction.message.edit({ components: [giveawayBox(game)], flags: V2, allowedMentions: NO_PING }).catch(() => {});
-        return interaction.editReply({ content: "✅ Berjaya menyertai giveaway!" });
       }
 
       if (id === "join_spin") {
