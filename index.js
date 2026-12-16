@@ -60,6 +60,8 @@ import {
 import { handleYapperActivity, cleanupInactiveYappers } from "./leveling.js";
 import { acceptedTrades, buildTradePanel, buildTradeList, createTradeChannel } from "./trading.js";
 import {
+  BIRTHDAY_SPONSOR_CHANNEL_ID,
+  filterSecretWish,
   getBirthdayData,
   saveBirthdayConfig,
   saveUserBirthday,
@@ -67,6 +69,11 @@ import {
   buildBirthdayCornerBox,
   refreshBirthdayBoard,
   runDailyBirthdayRoutine,
+  buildSecretWishModal,
+  buildBirthdaySponsorModal,
+  buildSponsorRequestBox,
+  recordSecretWish,
+  publishBirthdaySecretWishes,
 } from "./birthday.js";
 import { createLeaderboardSystem } from "./leaderboard.js";
 import { createRumbleSystem } from "./rumble.js";
@@ -191,7 +198,7 @@ client.once(Events.ClientReady, async (c) => {
   // Semakan Murai Yappers setiap jam
   cron.schedule("0 * * * *", () => cleanupInactiveYappers(client));
 
-  // Semakan harian Birthday Corner
+  // Semakan harian Birthday Corner (00:00 MYT)
   cron.schedule(
     "0 0 * * *",
     async () => {
@@ -200,6 +207,20 @@ client.once(Events.ClientReady, async (c) => {
         await runDailyBirthdayRoutine(client);
       } catch (err) {
         console.error("Ralat semakan harian Birthday Corner:", err);
+      }
+    },
+    { timezone: "Asia/Kuala_Lumpur" }
+  );
+
+  // Terbit Secret Wishes malam (21:00 MYT)
+  cron.schedule(
+    "0 21 * * *",
+    async () => {
+      try {
+        console.log("Menerbitkan Secret Wishes jam 9:00 malam...");
+        await publishBirthdaySecretWishes(client);
+      } catch (err) {
+        console.error("Ralat terbit Secret Wishes:", err);
       }
     },
     { timezone: "Asia/Kuala_Lumpur" }
@@ -665,6 +686,120 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return interaction.showModal(modal);
       }
 
+      if (id.startsWith("bday_secret_wish:")) {
+        const [, targetId, dateKey] = id.split(":");
+        return interaction.showModal(buildSecretWishModal(targetId, dateKey));
+      }
+
+      if (id.startsWith("bday_sponsor:")) {
+        const [, targetId, dateKey] = id.split(":");
+        return interaction.showModal(buildBirthdaySponsorModal(targetId, dateKey));
+      }
+
+      if (id.startsWith("bday_sponsor_accept:")) {
+        if (!isAdmin(interaction)) {
+          return interaction.reply({ content: "❌ Hanya Administrator boleh terima permintaan sponsor!", ephemeral: true });
+        }
+        const [, sponsorId, targetId] = id.split(":");
+        const allText = collectText(interaction.message.components).join(NL);
+        const gift = allText.match(/\*\*Prize:\*\*\s*([^\n]+)/)?.[1]?.trim() || "-";
+        const noteMatch = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)\n.*?\*\*Status:\*\*/);
+        const note = noteMatch ? noteMatch[1].trim() : "Tiada";
+
+        const updatedBox = buildSponsorRequestBox({
+          sponsorId,
+          targetId,
+          gift,
+          note,
+          statusText: `🤍 Diterima oleh ${interaction.user}`,
+          accepted: true,
+        });
+
+        await interaction.update({
+          components: [updatedBox],
+          flags: V2,
+          allowedMentions: NO_PING,
+        });
+
+        await interaction.channel
+          .send({
+            content: `🤍 <@${sponsorId}>, permintaan sponsor anda telah **diterima** oleh ${interaction.user}!`,
+            allowedMentions: { users: [sponsorId] },
+          })
+          .catch(() => {});
+
+        const logChannel = findChannel(interaction.guild, WALLET_LOG_CHANNEL_NAME);
+        if (logChannel) {
+          const logLines = [
+            `<a:PinkArrow:1549417772726095973> **Sponsor:** <@${sponsorId}> (\`${sponsorId}\`)`,
+            `<a:PinkArrow:1549417772726095973> **Penerima:** <@${targetId}> (\`${targetId}\`)`,
+            `<a:pinkgift:1574295305996869702> **Prize:** ${gift}`,
+            `🫧 **Note:** ${note}`,
+            `🤍 **Diterima oleh:** ${interaction.user}`,
+          ].join(NL);
+          await logChannel
+            .send({
+              components: [info("<a:pinkgift:1574295305996869702> Birthday Sponsor: Diterima ꪆৎ", logLines, `Today at ${getMalaysiaTime()}`)],
+              flags: V2,
+              allowedMentions: NO_PING,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      if (id.startsWith("bday_sponsor_close:")) {
+        if (!isAdmin(interaction)) {
+          return interaction.reply({ content: "❌ Hanya Administrator boleh tutup permintaan sponsor!", ephemeral: true });
+        }
+        const [, sponsorId, targetId] = id.split(":");
+        const allText = collectText(interaction.message.components).join(NL);
+        const gift = allText.match(/\*\*Prize:\*\*\s*([^\n]+)/)?.[1]?.trim() || "-";
+        const noteMatch = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)\n.*?\*\*Status:\*\*/);
+        const note = noteMatch ? noteMatch[1].trim() : "Tiada";
+
+        const closedBox = buildSponsorRequestBox({
+          sponsorId,
+          targetId,
+          gift,
+          note,
+          statusText: `🔒 Ditutup oleh ${interaction.user}`,
+          accepted: true,
+          closed: true,
+        });
+
+        await interaction.update({
+          components: [closedBox],
+          flags: V2,
+          allowedMentions: NO_PING,
+        });
+
+        const logChannel = findChannel(interaction.guild, WALLET_LOG_CHANNEL_NAME);
+        if (logChannel) {
+          const logLines = [
+            `<a:PinkArrow:1549417772726095973> **Sponsor:** <@${sponsorId}> (\`${sponsorId}\`)`,
+            `<a:PinkArrow:1549417772726095973> **Penerima:** <@${targetId}> (\`${targetId}\`)`,
+            `<a:pinkgift:1574295305996869702> **Prize:** ${gift}`,
+            `🔒 **Ditutup oleh:** ${interaction.user}`,
+          ].join(NL);
+          await logChannel
+            .send({
+              components: [info("<a:pinkgift:1574295305996869702> Birthday Sponsor: Closed ꪆৎ", logLines, `Today at ${getMalaysiaTime()}`)],
+              flags: V2,
+              allowedMentions: NO_PING,
+            })
+            .catch(() => {});
+        }
+
+        if (interaction.channel?.isThread()) {
+          await interaction.channel.send("🔒 Thread ini akan dikunci & diarkibkan dalam 3 saat...").catch(() => {});
+          await sleep(3000);
+          await interaction.channel.setLocked(true, `Closed by ${interaction.user.tag}`).catch(() => {});
+          await interaction.channel.setArchived(true, `Closed by ${interaction.user.tag}`).catch(() => {});
+        }
+        return;
+      }
+
       if (id === "join_spin") {
         await interaction.deferReply({ ephemeral: true });
         const game = spinGames.get(interaction.message.id);
@@ -1025,6 +1160,68 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.reply({ content: replyMsg, ephemeral: true });
         await runDailyBirthdayRoutine(client).catch(() => refreshBirthdayBoard(client));
         return;
+      }
+
+      if (interaction.customId.startsWith("bday_secret_wish_modal:")) {
+        const [, targetId, dateKey] = interaction.customId.split(":");
+        const rawWish = interaction.fields.getTextInputValue("sw_message");
+        const check = filterSecretWish(rawWish);
+        if (!check.ok) {
+          return interaction.reply({ content: `❌ ${check.reason}`, ephemeral: true });
+        }
+
+        await recordSecretWish({
+          dateKey,
+          targetId,
+          senderId: interaction.user.id,
+          message: check.text,
+        });
+
+        return interaction.reply({
+          content: "💌 Secret wish anda berjaya disimpan! Ia akan dihantar secara rahsia pada jam 9:00 malam.",
+          ephemeral: true,
+        });
+      }
+
+      if (interaction.customId.startsWith("bday_sponsor_modal:")) {
+        const [, targetId] = interaction.customId.split(":");
+        const gift = interaction.fields.getTextInputValue("bs_gift").trim();
+        const note = interaction.fields.getTextInputValue("bs_note").trim();
+
+        const sponsorChannel = await client.channels.fetch(BIRTHDAY_SPONSOR_CHANNEL_ID).catch(() => null);
+        if (!sponsorChannel?.isTextBased()) {
+          return interaction.reply({ content: "❌ Channel sponsor birthday tidak dijumpai.", ephemeral: true });
+        }
+
+        const sponsorBox = buildSponsorRequestBox({
+          sponsorId: interaction.user.id,
+          targetId,
+          gift,
+          note,
+        });
+
+        let dest = sponsorChannel;
+        if (typeof sponsorChannel.threads?.create === "function") {
+          const thread = await sponsorChannel.threads
+            .create({
+              name: `🎁・sponsor-${interaction.user.username}`.slice(0, 100),
+              autoArchiveDuration: 1440,
+              reason: `Birthday sponsor request by ${interaction.user.tag}`,
+            })
+            .catch(() => null);
+          if (thread) dest = thread;
+        }
+
+        await dest.send({
+          components: [sponsorBox],
+          flags: V2,
+          allowedMentions: NO_PING,
+        });
+
+        return interaction.reply({
+          content: "✅ Permintaan Sponsor Birthday anda telah dihantar kepada Admin!",
+          ephemeral: true,
+        });
       }
 
       if (interaction.customId === "trading_modal") {
