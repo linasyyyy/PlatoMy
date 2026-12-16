@@ -1,6 +1,7 @@
 import fs from "fs";
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
@@ -403,8 +404,12 @@ export async function runDailyBirthdayRoutine(client) {
           .addTextDisplayComponents(txt(introBody))
           .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarUrl));
 
+        const bannerAttachment = new AttachmentBuilder(BIRTHDAY_BANNER_URL, {
+          name: "birthday-banner.png",
+        });
+
         const bannerGallery = new MediaGalleryBuilder().addItems(
-          new MediaGalleryItemBuilder().setURL(BIRTHDAY_BANNER_URL)
+          new MediaGalleryItemBuilder().setURL("attachment://birthday-banner.png")
         );
 
         const mainBox = new ContainerBuilder()
@@ -419,6 +424,7 @@ export async function runDailyBirthdayRoutine(client) {
 
         const sentMsg = await partyChannel.send({
           components: [txt(`${E_PARTY} <@${userId}>`), mainBox],
+          files: [bannerAttachment],
           flags: V2,
           allowedMentions: { users: [userId] },
         });
