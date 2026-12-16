@@ -140,8 +140,8 @@ export function buildBirthdayCornerBox(data) {
 
   const todayText =
     todayList.length > 0
-      ? todayList.map((id) => `╰─ ${E_PARTY} <@${id}> ✧`).join(NL)
-      : `╰─ ${E_PARTY} tiada hari ni — jumpa esok`;
+      ? todayList.map((id) => `╰─ ${E_SPARKLE} <@${id}> ✧`).join(NL)
+      : `╰─ ${E_SPARKLE} tiada hari ni — jumpa esok`;
 
   const upcomingText =
     upcomingList.length > 0
@@ -153,7 +153,7 @@ export function buildBirthdayCornerBox(data) {
 
   const headerBody = [
     `### ˚₊‧꒰ა ${E_CROWN} 𝑃𝐿𝐴𝑇𝑂𝑀𝑌 𝐵𝐼𝑅𝑇𝐻𝐷𝐴𝑌 ${E_CROWN} ໒꒱‧₊˚`,
-    `${E_BOW} little notes & sweet wishes in <#${chatChannelId}>.`,
+    `${E_BOW} Little notes & sweet wishes in <#${chatChannelId}>.`,
   ].join(NL);
 
   const listBody = [
