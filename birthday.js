@@ -4,6 +4,8 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   ModalBuilder,
   SectionBuilder,
   TextInputBuilder,
@@ -27,6 +29,8 @@ import { NL, NO_PING, V2, getMalaysiaDateParts, sep, txt } from "./utils.js";
 const BIRTHDAY_DATA_PATH = "./birthdays.json";
 const BIRTHDAY_THREAD_CHANNEL_ID = "1574001176758853683";
 export const BIRTHDAY_SPONSOR_CHANNEL_ID = "1579006749170470995";
+const BIRTHDAY_BANNER_URL =
+  "https://cdn.discordapp.com/attachments/1556946394239991848/1582576471661092874/IMG_7478.png?ex=6b2340b1&is=6b21ef31&hm=9e0267adebb2a9610cb1b62b1a3959c05b61a4b5e00896a81d71b7d5f2ddeee6&";
 const BIRTHDAY_ROLE_KEYWORD = "it's my birthday";
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -399,8 +403,14 @@ export async function runDailyBirthdayRoutine(client) {
           .addTextDisplayComponents(txt(introBody))
           .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarUrl));
 
+        const bannerGallery = new MediaGalleryBuilder().addItems(
+          new MediaGalleryItemBuilder().setURL(BIRTHDAY_BANNER_URL)
+        );
+
         const mainBox = new ContainerBuilder()
           .addSectionComponents(headerSection)
+          .addSeparatorComponents(sep())
+          .addMediaGalleryComponents(bannerGallery)
           .addSeparatorComponents(sep())
           .addTextDisplayComponents(txt(infoBody))
           .addSeparatorComponents(sep())
