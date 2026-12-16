@@ -3,17 +3,65 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  ChannelType,
   ContainerBuilder,
+  ModalBuilder,
+  SectionBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ThumbnailBuilder,
 } from "discord.js";
-import { loadBirthdayDataDB, saveBirthdayConfigDB, saveUserBirthdayDB } from "./db.js";
+import {
+  loadBirthdayDataDB,
+  saveBirthdayConfigDB,
+  saveUserBirthdayDB,
+  saveBirthdaySessionDB,
+  getBirthdaySessionDB,
+  getOldActiveSessionsDB,
+  markSessionArchivedDB,
+  saveSecretWishDB,
+  getUnpublishedWishesDB,
+  markWishesPublishedDB,
+} from "./db.js";
 import { NL, NO_PING, V2, getMalaysiaDateParts, sep, txt } from "./utils.js";
 
 const BIRTHDAY_DATA_PATH = "./birthdays.json";
 const BIRTHDAY_THREAD_CHANNEL_ID = "1574001176758853683";
+export const BIRTHDAY_SPONSOR_CHANNEL_ID = "1579006749170470995";
 const BIRTHDAY_ROLE_KEYWORD = "it's my birthday";
-const PARTY_ROLE_KEYWORD = "mypartycrashers";
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// Custom Emojis
+const E_CROWN = "<a:PinkCrown:1549417235393683681>";
+const E_BOW = "<:pinkbow:1563423584624582779>";
+const E_PARTY = "<a:partymy:1574309471520297050>";
+const E_SPARKLE = "<a:a_sparkle7:1563423627263877200>";
+const E_CANDLE = "<a:EmojiHappyBirthday_Candle:1563423550482944001>";
+const E_FLOWER = "<:flower_1:1563423519101034526>";
+const E_GIFT = "<a:pinkgift:1574295305996869702>";
+
+// Penapis asas perkataan kasar & spam untuk Secret Wish
+const BLOCKED_WORDS_REGEX =
+  /\b(fuck|shit|bitch|asshole|cunt|bastard|slut|whore|kys|babi|pukimak|kimak|lancau|butoh|pantat|bodoh|bangang|celaka|haramjadah|anjing|sundal)\b/i;
+
+export function getTodayDateKey() {
+  const t = getMalaysiaDateParts();
+  return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+}
+
+export function filterSecretWish(rawText) {
+  const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (cleaned.length < 3) return { ok: false, reason: "Wish terlalu pendek (minimum 3 aksara)." };
+  if (/https?:\/\/|discord\.gg\//i.test(cleaned)) {
+    return { ok: false, reason: "Link tidak dibenarkan dalam Secret Wish." };
+  }
+  if (/(.)\1{9,}/.test(cleaned)) {
+    return { ok: false, reason: "Wish dikesan sebagai spam." };
+  }
+  if (BLOCKED_WORDS_REGEX.test(cleaned)) {
+    return { ok: false, reason: "Wish mengandungi bahasa yang tidak sesuai." };
+  }
+  return { ok: true, text: cleaned };
+}
 
 function loadBirthdayLocal() {
   if (!fs.existsSync(BIRTHDAY_DATA_PATH)) return { config: null, users: {} };
@@ -69,80 +117,57 @@ function getBirthdayDiffDays(day, month, today) {
     daysUntil = Math.round((nextYearUtc - todayUtc) / 86400000);
   }
 
-  let daysAgo = -diffThisYear;
-  if (daysAgo < 0) {
-    const prevYearUtc = Date.UTC(today.year - 1, month - 1, day);
-    daysAgo = Math.round((todayUtc - prevYearUtc) / 86400000);
-  }
-
-  return { isToday: diffThisYear === 0, daysUntil, daysAgo };
+  return { isToday: diffThisYear === 0, daysUntil };
 }
 
+// ================= 1. PAPAN #birthday-corner =================
 export function buildBirthdayCornerBox(data) {
   const today = getMalaysiaDateParts();
   const chatChannelId = data.config?.chatChannelId || BIRTHDAY_THREAD_CHANNEL_ID;
   const todayList = [];
   const upcomingList = [];
-  const recentList = [];
 
   for (const [userId, b] of Object.entries(data.users || {})) {
-    const { isToday, daysUntil, daysAgo } = getBirthdayDiffDays(b.day, b.month, today);
+    const { isToday, daysUntil } = getBirthdayDiffDays(b.day, b.month, today);
     if (isToday) {
-      todayList.push(`<@${userId}> 🌸`);
-    } else {
-      if (daysUntil > 0 && daysUntil <= 30) {
-        upcomingList.push({ userId, day: b.day, month: b.month, daysUntil });
-      }
-      if (daysAgo > 0 && daysAgo <= 14) {
-        recentList.push({ userId, day: b.day, month: b.month, daysAgo });
-      }
+      todayList.push(userId);
+    } else if (daysUntil > 0 && daysUntil <= 30) {
+      upcomingList.push({ userId, day: b.day, month: b.month, daysUntil });
     }
   }
 
   upcomingList.sort((a, b) => a.daysUntil - b.daysUntil);
-  recentList.sort((a, b) => a.daysAgo - b.daysAgo);
 
   const todayText =
     todayList.length > 0
-      ? todayList.map((u) => `<a:PinkArrow:1549417772726095973> ${u}`).join(NL)
-      : "<a:PinkArrow:1549417772726095973> No birthdays today — check back tomorrow!";
+      ? todayList.map((id) => `╰─ ${E_PARTY} <@${id}> ✧`).join(NL)
+      : `╰─ ${E_PARTY} tiada hari ni — jumpa esok`;
 
   const upcomingText =
     upcomingList.length > 0
       ? upcomingList
-          .slice(0, 5)
-          .map((u) => `• ${formatDayMonth(u.day, u.month)} — <@${u.userId}> (in ${u.daysUntil} day${u.daysUntil === 1 ? "" : "s"})`)
+          .slice(0, 8)
+          .map((u) => `╰─ ${E_SPARKLE} ${formatDayMonth(u.day, u.month).toLowerCase()} · <@${u.userId}> (${u.daysUntil}d)`)
           .join(NL)
-      : "• No upcoming birthdays in the next 30 days.";
-
-  const recentText =
-    recentList.length > 0
-      ? recentList
-          .slice(0, 5)
-          .map((u) => `• ${formatDayMonth(u.day, u.month)} — <@${u.userId}> (${u.daysAgo} day${u.daysAgo === 1 ? "" : "s"} ago)`)
-          .join(NL)
-      : "• No recent birthdays in the last 14 days.";
+      : `╰─ ${E_SPARKLE} tiada sambutan dalam 30 hari terdekat`;
 
   const headerBody = [
-    "### ˚₊‧꒰ა <a:PinkCrown:1549417235393683681> 𝑃𝐿𝐴𝑇𝑂𝑀𝑌 𝐵𝐼𝑅𝑇𝐻𝐷𝐴𝑌 𝐶𝑂𝑅𝑁𝐸𝑅 <a:PinkCrown:1549417235393683681> ໒꒱‧₊˚",
-    `<a:a_sparkle7:1563423627263877200> Every day is magical when we celebrate together! Spot a name below? Send them your sweetest wishes in <#${chatChannelId}>!`,
+    `### ˚₊‧꒰ა ${E_CROWN} 𝑃𝐿𝐴𝑇𝑂𝑀𝑌 𝐵𝐼𝑅𝑇𝐻𝐷𝐴𝑌 ${E_CROWN} ໒꒱‧₊˚`,
+    `${E_BOW} little notes & sweet wishes in <#${chatChannelId}>.`,
   ].join(NL);
 
   const listBody = [
-    "🎂 𝗧𝗢𝗗𝗔𝗬'𝗦 𝗕𝗜𝗥𝗧𝗛𝗗𝗔𝗬 𝗦𝗧𝗔𝗥",
+    "₊˚ෆ **Today**",
     todayText,
     "",
-    "🎀 𝗨𝗣𝗖𝗢𝗠𝗜𝗡𝗚 𝗖𝗘𝗟𝗘𝗕𝗥𝗔𝗧𝗜𝗢𝗡𝗦",
+    "₊˚ෆ **Upcoming**",
     upcomingText,
-    "",
-    "🌷 𝗥𝗘𝗖𝗘𝗡𝗧𝗟𝗬 𝗖𝗘𝗟𝗘𝗕𝗥𝗔𝗧𝗘𝗗",
-    recentText,
   ].join(NL);
 
   const registerBtn = new ButtonBuilder()
     .setCustomId("open_birthday_modal")
     .setLabel("Register / Update Birthday")
-    .setEmoji("🎂")
+    .setEmoji({ id: "1563423550482944001", animated: true })
     .setStyle(ButtonStyle.Secondary);
 
   return new ContainerBuilder()
@@ -151,7 +176,7 @@ export function buildBirthdayCornerBox(data) {
     .addTextDisplayComponents(txt(listBody))
     .addSeparatorComponents(sep())
     .addTextDisplayComponents(
-      txt("-# ⋆˚࿔ <:pinkbow:1563423584624582779> Click the button below to register or update your birthday! Auto-refreshes daily. 𝜗𝜚˚⋆")
+      txt("-# Click the button below to register or update your birthday! Auto-refreshes daily.")
     )
     .addActionRowComponents(new ActionRowBuilder().addComponents(registerBtn));
 }
@@ -172,20 +197,142 @@ export async function refreshBirthdayBoard(client, data = null) {
     .catch(() => {});
 }
 
+// ================= 3 & 5. MODAL SECRET WISH & SPONSOR BIRTHDAY =================
+export function buildSecretWishModal(targetId, dateKey) {
+  return new ModalBuilder()
+    .setCustomId(`bday_secret_wish_modal:${targetId}:${dateKey}`)
+    .setTitle("💌 Secret Wish Birthday ✨")
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId("sw_message")
+          .setLabel("Wish rahsia anda (nama tidak didedahkan)")
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+          .setMaxLength(350)
+          .setPlaceholder("Tulis wish manis anda di sini... akan dihantar jam 9:00 malam!")
+      )
+    );
+}
+
+export function buildBirthdaySponsorModal(targetId, dateKey) {
+  return new ModalBuilder()
+    .setCustomId(`bday_sponsor_modal:${targetId}:${dateKey}`)
+    .setTitle("ꪆৎ Sponsor Birthday")
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId("bs_gift")
+          .setLabel("Prize / Jumlah (cth: 500 Plato Coins / 1 Pip)")
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(120)
+          .setPlaceholder("cth: 500 Plato Coins")
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId("bs_note")
+          .setLabel("Note / Wish untuk Admin (pilihan)")
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(false)
+          .setMaxLength(300)
+          .setPlaceholder("Happy Birthday! 🎉")
+      )
+    );
+}
+
+export function buildSponsorRequestButtons(sponsorId, targetId, { accepted = false, closed = false } = {}) {
+  const acceptBtn = new ButtonBuilder()
+    .setCustomId(`bday_sponsor_accept:${sponsorId}:${targetId}`)
+    .setLabel(accepted ? "Diterima" : "Terima")
+    .setEmoji("🤍")
+    .setStyle(ButtonStyle.Secondary)
+    .setDisabled(accepted || closed);
+
+  const closeBtn = new ButtonBuilder()
+    .setCustomId(`bday_sponsor_close:${sponsorId}:${targetId}`)
+    .setLabel(closed ? "Closed" : "Close")
+    .setEmoji("🔒")
+    .setStyle(ButtonStyle.Secondary)
+    .setDisabled(closed);
+
+  return new ActionRowBuilder().addComponents(acceptBtn, closeBtn);
+}
+
+export function buildSponsorRequestBox({
+  sponsorId,
+  targetId,
+  gift,
+  note,
+  statusText,
+  accepted = false,
+  closed = false,
+}) {
+  const details = [
+    `${E_FLOWER} **Sponsor:** <@${sponsorId}>`,
+    `${E_CANDLE} **Penerima:** <@${targetId}>`,
+    `${E_GIFT} **Prize:** ${gift}`,
+    `🫧 **Note:** ${note || "Tiada"}`,
+    `${E_SPARKLE} **Status:** ${statusText || "Menunggu pengesahan Admin"}`,
+  ].join(NL);
+
+  return new ContainerBuilder()
+    .addTextDisplayComponents(txt(`### ${E_GIFT} Permintaan Sponsor Birthday ꪆৎ`))
+    .addSeparatorComponents(sep())
+    .addTextDisplayComponents(txt(details))
+    .addSeparatorComponents(sep())
+    .addTextDisplayComponents(txt("-# Admin perlu key-in baki secara manual di wallet selepas terima. ✨"))
+    .addActionRowComponents(buildSponsorRequestButtons(sponsorId, targetId, { accepted, closed }));
+}
+
+export async function recordSecretWish({ dateKey, targetId, senderId, message }) {
+  await saveSecretWishDB({ dateKey, targetId, senderId, message });
+}
+
+export async function getBirthdayThreadForTarget(client, dateKey, targetId) {
+  const session = await getBirthdaySessionDB(dateKey, targetId);
+  if (session?.threadId) {
+    const thread = await client.channels.fetch(session.threadId).catch(() => null);
+    if (thread?.isTextBased()) return thread;
+  }
+  if (session?.channelId) {
+    const ch = await client.channels.fetch(session.channelId).catch(() => null);
+    if (ch?.isTextBased()) return ch;
+  }
+  const fallback = await client.channels.fetch(BIRTHDAY_THREAD_CHANNEL_ID).catch(() => null);
+  return fallback?.isTextBased() ? fallback : null;
+}
+
+// ================= 2. ALUR HARIAN 00:00 MYT (#birthday-party) =================
 export async function runDailyBirthdayRoutine(client) {
   const bData = await getBirthdayData();
   if (!bData.config?.channelId) return;
   const today = getMalaysiaDateParts();
-  const channel = await client.channels.fetch(bData.config.channelId).catch(() => null);
-  if (!channel?.guild) return;
+  const dateKey = getTodayDateKey();
 
-  const threadChannel =
-    (await client.channels.fetch(BIRTHDAY_THREAD_CHANNEL_ID).catch(() => null)) || channel;
+  const boardChannel = await client.channels.fetch(bData.config.channelId).catch(() => null);
+  if (!boardChannel?.guild) return;
 
-  const guild = channel.guild;
+  const partyChannelId = bData.config.chatChannelId || BIRTHDAY_THREAD_CHANNEL_ID;
+  const partyChannel =
+    (await client.channels.fetch(partyChannelId).catch(() => null)) || boardChannel;
+
+  const guild = boardChannel.guild;
   const birthdayRole = guild.roles.cache.find((r) => r.name.toLowerCase().includes(BIRTHDAY_ROLE_KEYWORD));
-  const partyRole = guild.roles.cache.find((r) => r.name.toLowerCase().includes(PARTY_ROLE_KEYWORD));
 
+  // 1) Arkibkan thread hari sebelumnya selepas 24 jam
+  const oldSessions = await getOldActiveSessionsDB(dateKey);
+  for (const s of oldSessions) {
+    if (s.threadId) {
+      const oldThread = await client.channels.fetch(s.threadId).catch(() => null);
+      if (oldThread?.isThread() && !oldThread.archived) {
+        await oldThread.setArchived(true, "Birthday celebration ended (24h)").catch(() => {});
+      }
+    }
+    await markSessionArchivedDB(s.dateKey, s.targetId);
+  }
+
+  // 2) Senarai ahli birthday hari ini
   const todayBirthdayIds = new Set();
   for (const [userId, b] of Object.entries(bData.users || {})) {
     if (b.day === today.day && b.month === today.month) {
@@ -193,6 +340,7 @@ export async function runDailyBirthdayRoutine(client) {
     }
   }
 
+  // 3) Auto-remove role 🎉 selepas 24 jam
   if (birthdayRole) {
     await guild.members.fetch().catch(() => {});
     for (const [memberId, member] of birthdayRole.members) {
@@ -202,9 +350,11 @@ export async function runDailyBirthdayRoutine(client) {
     }
   }
 
+  // 4) Assign role, hantar Container Utama di #birthday-party & buka Thread Wishes
   for (const userId of todayBirthdayIds) {
     const member = await guild.members.fetch(userId).catch(() => null);
     if (!member) continue;
+
     if (birthdayRole && !member.roles.cache.has(birthdayRole.id)) {
       await member.roles.add(birthdayRole).catch(() => {});
     }
@@ -212,45 +362,134 @@ export async function runDailyBirthdayRoutine(client) {
     const userRecord = bData.users[userId];
     if (userRecord && userRecord.celebratedYear !== today.year) {
       try {
-        const threadName = `🎂・Happy Birthday ${member.user.username}!`.slice(0, 100);
-        const thread = await threadChannel.threads.create({
-          name: threadName,
-          autoArchiveDuration: 1440,
-          type: ChannelType.PublicThread,
-          reason: `Birthday celebration for ${member.user.tag}`,
+        const displayName = member.displayName || member.user.username;
+        const avatarUrl = member.user.displayAvatarURL({ extension: "png", size: 256 });
+
+        const introBody = [
+          `### ${E_CANDLE} LEVEL UP DAY — ${displayName} ${E_FLOWER}`,
+          `Selamat Hari Jadi, <@${userId}>! ${E_PARTY}${E_FLOWER}`,
+          "Semoga hari ini penuh dengan kegembiraan, rezeki melimpah, dan kenangan manis bersama PlatoMy!",
+          "",
+          `${E_SPARKLE} Jom meriahkan sambutan dengan balas di thread bawah, hantar **Secret Wish**, atau **Sponsor Birthday**!`,
+        ].join(NL);
+
+        const infoBody = [
+          "🫧 **Spotlight**",
+          "Thread wishes dibuka secara automatik di bawah mesej ini.",
+          "",
+          "💌 **Secret Wish**",
+          "Dikumpul & dipostkan secara rahsia pada jam 9:00 malam.",
+        ].join(NL);
+
+        const secretBtn = new ButtonBuilder()
+          .setCustomId(`bday_secret_wish:${userId}:${dateKey}`)
+          .setLabel("Secret Wish")
+          .setEmoji("💌")
+          .setStyle(ButtonStyle.Secondary);
+
+        const sponsorBtn = new ButtonBuilder()
+          .setCustomId(`bday_sponsor:${userId}:${dateKey}`)
+          .setLabel("Sponsor Birthday")
+          .setEmoji({ id: "1574295305996869702", animated: true })
+          .setStyle(ButtonStyle.Secondary);
+
+        const row = new ActionRowBuilder().addComponents(secretBtn, sponsorBtn);
+
+        const headerSection = new SectionBuilder()
+          .addTextDisplayComponents(txt(introBody))
+          .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarUrl));
+
+        const mainBox = new ContainerBuilder()
+          .addSectionComponents(headerSection)
+          .addSeparatorComponents(sep())
+          .addTextDisplayComponents(txt(infoBody))
+          .addSeparatorComponents(sep())
+          .addTextDisplayComponents(txt("-# Auto-remove role 🎉 selepas 24 jam • Zon waktu Malaysia (MYT)"))
+          .addActionRowComponents(row);
+
+        const sentMsg = await partyChannel.send({
+          components: [txt(`${E_PARTY} <@${userId}>`), mainBox],
+          flags: V2,
+          allowedMentions: { users: [userId] },
         });
 
-        const pingLine = partyRole ? `<@&${partyRole.id}> <@${userId}>` : `<@${userId}>`;
-        const wishBox = new ContainerBuilder()
-          .addTextDisplayComponents(
-            txt(
-              [
-                "### ˚₊‧꒰ა <a:PinkCrown:1549417235393683681> 𝐻𝐴𝑃𝑃𝑌 𝐵𝐼𝑅𝑇𝐻𝐷𝐴𝑌! <a:PinkCrown:1549417235393683681> ໒꒱‧₊˚",
-                `<a:a_sparkle7:1563423627263877200> Wishing the happiest birthday to <@${userId}>! Drop your sweetest wishes below! 🎂🌸`,
-              ].join(NL)
-            )
-          )
-          .addSeparatorComponents(sep())
-          .addTextDisplayComponents(
-            txt("-# ⋆˚࿔ <:pinkbow:1563423584624582779> PlatoMy Birthday Celebration <:HrtPinkYellow:1549418195516129291> 𝜗𝜚˚⋆")
-          );
+        let threadId = null;
+        try {
+          const thread = await sentMsg.startThread({
+            name: `🎂・Happy Birthday ${displayName}!`.slice(0, 100),
+            autoArchiveDuration: 1440,
+            reason: `Birthday celebration for ${member.user.tag}`,
+          });
+          threadId = thread.id;
+          await thread.send({
+            content: `Drop wishes manis anda untuk <@${userId}> di sini! ${E_CANDLE}${E_PARTY}`,
+            allowedMentions: NO_PING,
+          });
+        } catch (tErr) {
+          console.error(`Gagal buka thread dari mesej birthday untuk ${userId}:`, tErr);
+        }
 
-        await thread.send({
-          components: [txt(pingLine), wishBox],
-          flags: V2,
-          allowedMentions: {
-            users: [userId],
-            roles: partyRole ? [partyRole.id] : [],
-          },
+        await saveBirthdaySessionDB({
+          dateKey,
+          targetId: userId,
+          channelId: partyChannel.id,
+          messageId: sentMsg.id,
+          threadId,
         });
 
         userRecord.celebratedYear = today.year;
         await saveUserBirthday(userId, userRecord.day, userRecord.month, today.year);
       } catch (err) {
-        console.error(`Gagal buka thread birthday untuk ${userId}:`, err);
+        console.error(`Gagal hantar sambutan birthday untuk ${userId}:`, err);
       }
     }
   }
 
   await refreshBirthdayBoard(client, bData);
+}
+
+// ================= 4. CONTAINER BATCH MALAM 21:00 MYT (DALAM THREAD) =================
+export async function publishBirthdaySecretWishes(client) {
+  const dateKey = getTodayDateKey();
+  const wishes = await getUnpublishedWishesDB(dateKey);
+  if (!wishes.length) return;
+
+  const grouped = new Map();
+  for (const w of wishes) {
+    if (!grouped.has(w.target_id)) grouped.set(w.target_id, []);
+    grouped.get(w.target_id).push(w);
+  }
+
+  for (const [targetId, list] of grouped.entries()) {
+    try {
+      const dest = await getBirthdayThreadForTarget(client, dateKey, targetId);
+      if (!dest) continue;
+
+      const user = await client.users.fetch(targetId).catch(() => null);
+      const displayName = user ? user.displayName || user.username : "Birthday Star";
+
+      const bulletList = list.map((w) => `${E_FLOWER} ${w.message}`).join(NL);
+      const safeDesc =
+        bulletList.length > 3500 ? bulletList.slice(0, 3500) + `${NL}...` : bulletList;
+
+      const batchBox = new ContainerBuilder()
+        .addTextDisplayComponents(txt(`### ${E_SPARKLE} Secret Wishes for ${displayName} 💌`))
+        .addSeparatorComponents(sep())
+        .addTextDisplayComponents(
+          txt([`Hai <@${targetId}>! Ini semua wishes rahsia untuk hari istimewa anda:`, "", safeDesc].join(NL))
+        )
+        .addSeparatorComponents(sep())
+        .addTextDisplayComponents(txt("-# Dihantar secara rahsia melalui Secret Wish Box ✨"));
+
+      await dest.send({
+        components: [txt(`💌 <@${targetId}>`), batchBox],
+        flags: V2,
+        allowedMentions: { users: [targetId] },
+      });
+
+      await markWishesPublishedDB(list.map((w) => w.id));
+    } catch (err) {
+      console.error(`Gagal terbit batch Secret Wishes untuk ${targetId}:`, err);
+    }
+  }
 }
