@@ -65,6 +65,30 @@ export async function loadWallets(wallets) {
       )
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS platomy_birthday_sessions (
+        date_key TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        thread_id TEXT,
+        archived BOOLEAN NOT NULL DEFAULT FALSE,
+        PRIMARY KEY (date_key, target_id)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS platomy_birthday_wishes (
+        id SERIAL PRIMARY KEY,
+        date_key TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        message TEXT NOT NULL,
+        published BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
     const { rows } = await pool.query("SELECT * FROM platomy_wallets");
     for (const r of rows) {
       const w = {
@@ -208,6 +232,106 @@ export async function saveUserBirthdayDB(discordId, day, month, celebratedYear =
   } catch (e) {
     console.error("Gagal simpan birthday user:", e.message);
   }
+}
+
+// --- BIRTHDAY SESSIONS & SECRET WISHES DB ---
+export async function saveBirthdaySessionDB({ dateKey, targetId, channelId, messageId, threadId }) {
+  if (!pool) return;
+  try {
+    await pool.query(
+      `INSERT INTO platomy_birthday_sessions (date_key, target_id, channel_id, message_id, thread_id, archived)
+       VALUES ($1, $2, $3, $4, $5, FALSE)
+       ON CONFLICT (date_key, target_id) DO UPDATE SET
+         channel_id = EXCLUDED.channel_id,
+         message_id = EXCLUDED.message_id,
+         thread_id = EXCLUDED.thread_id,
+         archived = FALSE`,
+      [dateKey, targetId, channelId, messageId, threadId || null]
+    );
+  } catch (e) {
+    console.error("Gagal simpan birthday session:", e.message);
+  }
+}
+
+export async function getBirthdaySessionDB(dateKey, targetId) {
+  if (!pool) return null;
+  try {
+    const { rows } = await pool.query(
+      `SELECT date_key, target_id, channel_id, message_id, thread_id, archived
+       FROM platomy_birthday_sessions WHERE date_key = $1 AND target_id = $2`,
+      [dateKey, targetId]
+    );
+    if (!rows[0]) return null;
+    const r = rows[0];
+    return {
+      dateKey: r.date_key,
+      targetId: r.target_id,
+      channelId: r.channel_id,
+      messageId: r.message_id,
+      threadId: r.thread_id,
+      archived: r.archived,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getOldActiveSessionsDB(todayKey) {
+  if (!pool) return [];
+  try {
+    const { rows } = await pool.query(
+      `SELECT date_key, target_id, thread_id FROM platomy_birthday_sessions
+       WHERE date_key < $1 AND archived = FALSE`,
+      [todayKey]
+    );
+    return rows.map((r) => ({ dateKey: r.date_key, targetId: r.target_id, threadId: r.thread_id }));
+  } catch {
+    return [];
+  }
+}
+
+export async function markSessionArchivedDB(dateKey, targetId) {
+  if (!pool) return;
+  try {
+    await pool.query(
+      `UPDATE platomy_birthday_sessions SET archived = TRUE WHERE date_key = $1 AND target_id = $2`,
+      [dateKey, targetId]
+    );
+  } catch {}
+}
+
+export async function saveSecretWishDB({ dateKey, targetId, senderId, message }) {
+  if (!pool) return;
+  try {
+    await pool.query(
+      `INSERT INTO platomy_birthday_wishes (date_key, target_id, sender_id, message, published)
+       VALUES ($1, $2, $3, $4, FALSE)`,
+      [dateKey, targetId, senderId, message]
+    );
+  } catch (e) {
+    console.error("Gagal simpan secret wish:", e.message);
+  }
+}
+
+export async function getUnpublishedWishesDB(dateKey) {
+  if (!pool) return [];
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, target_id, sender_id, message FROM platomy_birthday_wishes
+       WHERE date_key = $1 AND published = FALSE ORDER BY id ASC`,
+      [dateKey]
+    );
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+export async function markWishesPublishedDB(ids) {
+  if (!pool || !ids.length) return;
+  try {
+    await pool.query(`UPDATE platomy_birthday_wishes SET published = TRUE WHERE id = ANY($1::int[])`, [ids]);
+  } catch {}
 }
 
 export function startAutosave(wallets) {
