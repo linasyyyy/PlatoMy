@@ -176,7 +176,7 @@ export function buildBirthdayCornerBox(data) {
     .addTextDisplayComponents(txt(listBody))
     .addSeparatorComponents(sep())
     .addTextDisplayComponents(
-      txt("-# Click the button below to register or update your birthday! Auto-refreshes daily.")
+      txt("-# ⋆˚࿔ <:pinkbow:1563423584624582779> Click the button below to register or update your birthday! Auto-refreshes daily. 𝜗𝜚˚⋆")
     )
     .addActionRowComponents(new ActionRowBuilder().addComponents(registerBtn));
 }
