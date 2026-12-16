@@ -1,7 +1,6 @@
 import fs from "fs";
 import {
   ActionRowBuilder,
-  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
@@ -28,7 +27,7 @@ import {
 import { NL, NO_PING, V2, getMalaysiaDateParts, sep, txt } from "./utils.js";
 
 const BIRTHDAY_DATA_PATH = "./birthdays.json";
-const BIRTHDAY_THREAD_CHANNEL_ID = "1574001176758853683";
+const BIRTHDAY_THREAD_CHANNEL_ID = "1556930549950455868";
 export const BIRTHDAY_SPONSOR_CHANNEL_ID = "1579006749170470995";
 const BIRTHDAY_BANNER_URL =
   "https://cdn.discordapp.com/attachments/1556946394239991848/1582576471661092874/IMG_7478.png?ex=6b2340b1&is=6b21ef31&hm=9e0267adebb2a9610cb1b62b1a3959c05b61a4b5e00896a81d71b7d5f2ddeee6&";
@@ -125,6 +124,12 @@ function getBirthdayDiffDays(day, month, today) {
   return { isToday: diffThisYear === 0, daysUntil };
 }
 
+function createBirthdayBannerGallery() {
+  return new MediaGalleryBuilder().addItems(
+    new MediaGalleryItemBuilder().setURL(BIRTHDAY_BANNER_URL)
+  );
+}
+
 // ================= 1. PAPAN #birthday-corner =================
 export function buildBirthdayCornerBox(data) {
   const today = getMalaysiaDateParts();
@@ -146,7 +151,7 @@ export function buildBirthdayCornerBox(data) {
   const todayText =
     todayList.length > 0
       ? todayList.map((id) => `╰─ ${E_SPARKLE} <@${id}> ✧`).join(NL)
-      : `╰─ ${E_SPARKLE} tiada hari ni — jumpa esok`;
+      : `╰─ ${E_SPARKLE} tiada hari ni`;
 
   const upcomingText =
     upcomingList.length > 0
@@ -167,6 +172,8 @@ export function buildBirthdayCornerBox(data) {
     "",
     "₊˚ෆ **Upcoming**",
     upcomingText,
+    "",
+    "-# ⋆˚࿔ Click the button below to register or update your birthday! Auto-refreshes daily. 𝜗𝜚˚⋆",
   ].join(NL);
 
   const registerBtn = new ButtonBuilder()
@@ -176,13 +183,10 @@ export function buildBirthdayCornerBox(data) {
     .setStyle(ButtonStyle.Secondary);
 
   return new ContainerBuilder()
+    .addMediaGalleryComponents(createBirthdayBannerGallery())
     .addTextDisplayComponents(txt(headerBody))
     .addSeparatorComponents(sep())
     .addTextDisplayComponents(txt(listBody))
-    .addSeparatorComponents(sep())
-    .addTextDisplayComponents(
-      txt("-# ⋆˚࿔ <:pinkbow:1563423584624582779> Click the button below to register or update your birthday! Auto-refreshes daily. 𝜗𝜚˚⋆")
-    )
     .addActionRowComponents(new ActionRowBuilder().addComponents(registerBtn));
 }
 
@@ -404,18 +408,10 @@ export async function runDailyBirthdayRoutine(client) {
           .addTextDisplayComponents(txt(introBody))
           .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarUrl));
 
-        const bannerAttachment = new AttachmentBuilder(BIRTHDAY_BANNER_URL, {
-          name: "birthday-banner.png",
-        });
-
-        const bannerGallery = new MediaGalleryBuilder().addItems(
-          new MediaGalleryItemBuilder().setURL("attachment://birthday-banner.png")
-        );
-
         const mainBox = new ContainerBuilder()
           .addSectionComponents(headerSection)
           .addSeparatorComponents(sep())
-          .addMediaGalleryComponents(bannerGallery)
+          .addMediaGalleryComponents(createBirthdayBannerGallery())
           .addSeparatorComponents(sep())
           .addTextDisplayComponents(txt(infoBody))
           .addSeparatorComponents(sep())
@@ -424,7 +420,6 @@ export async function runDailyBirthdayRoutine(client) {
 
         const sentMsg = await partyChannel.send({
           components: [txt(`${E_PARTY} <@${userId}>`), mainBox],
-          files: [bannerAttachment],
           flags: V2,
           allowedMentions: { users: [userId] },
         });
