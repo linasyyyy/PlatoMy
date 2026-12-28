@@ -5,235 +5,663 @@ import {
   ContainerBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  TextDisplayBuilder,
 } from "discord.js";
-import { V2, NO_PING, getMalaysiaTime, txt } from "./utils.js";
+import { loadLeaderboardConfigsDB, saveLeaderboardConfigDB } from "./db.js";
 
-const CONFIG_PATH = "./leaderboard-config.json";
+const NL = String.fromCharCode(10);
+const LEADERBOARD_CONFIG_PATH = "./leaderboard-config.json";
 
-export function loadLeaderboardConfig() {
-  if (!fs.existsSync(CONFIG_PATH)) return {};
-  try {
-    return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) || {};
-  } catch {
-    return {};
-  }
-}
+const sep = () => new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small);
+const txt = (content) => new TextDisplayBuilder().setContent(content);
 
-export function saveLeaderboardConfig(cfg) {
-  try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
-  } catch {}
-}
+const pctOfTop = (val, topVal) =>
+  val > 0 ? Math.min(100, Math.round((val / Math.max(1, topVal)) * 100)) : 0;
 
-function drawRoundedRect(ctx, x, y, w, h, r) {
+function drawRoundRect(ctx, x, y, w, h, r, fill = true, stroke = false) {
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.roundRect(x, y, w, h, r);
   ctx.closePath();
+  if (fill) ctx.fill();
+  if (stroke) ctx.stroke();
 }
 
-function truncateText(ctx, text, maxWidth) {
-  if (ctx.measureText(text).width <= maxWidth) return text;
-  let str = text;
-  while (str.length > 0 && ctx.measureText(str + "...").width > maxWidth) {
-    str = str.slice(0, -1);
-  }
-  return str + "...";
+function fitText(ctx, text, maxW) {
+  let t = String(text);
+  if (ctx.measureText(t).width <= maxW) return t;
+  while (t.length > 1 && ctx.measureText(t + "…").width > maxW) t = t.slice(0, -1);
+  return t + "…";
 }
 
-export async function generateSponsorLeaderboardImage(client, wallets) {
-  const candidates = [...wallets.entries()]
-    .filter(([, w]) => (w?.sponsorTotal || 0) > 0)
-    .sort((a, b) => (b[1].sponsorTotal || 0) - (a[1].sponsorTotal || 0));
+function drawAvatarRing(ctx, cx, cy, r, ring, p) {
+  const g = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+  g.addColorStop(0, "#ffffff");
+  g.addColorStop(0.35, "#F996B1");
+  g.addColorStop(0.65, "#b77ad0");
+  g.addColorStop(1, "#F996B1");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
 
-  const top = [];
-  for (const [userId, w] of candidates) {
-    if (top.length >= 10) break;
-    const user = await client.users.fetch(userId).catch(() => null);
-    if (!user) continue;
-    top.push({
-      id: userId,
-      name: user.displayName || user.username,
-      avatar: user.displayAvatarURL({ extension: "png", size: 128 }),
-      amount: w.sponsorTotal || 0,
-    });
+  const ir = r - ring;
+  ctx.fillStyle = "#20132a";
+  ctx.beginPath();
+  ctx.arc(cx, cy, ir, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (p.img) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, ir, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(p.img, cx - ir, cy - ir, ir * 2, ir * 2);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = "#fdf2f6";
+    ctx.font = `italic 700 ${Math.round(ir * 0.6)}px serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(p.initials, cx, cy);
+    ctx.textBaseline = "alphabetic";
   }
+}
 
-  const width = 900;
-  const height = 1040;
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext("2d");
+export function createLeaderboardSystem({ client, wallets, getWallet, getLevelInfo, MAX_LEVEL }) {
+  const LEADERBOARD_CATEGORIES = {
+    exp: {
+      label: "Monthly EXP Leaderboard",
+      fancyTitle: "𝑀𝑂𝑁𝑇𝐻𝐿𝑌 𝐸𝑋𝑃 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "MONTHLY EXP LEADERBOARD",
+      subtitle: "TOP 10 THIS MONTH • RESETS EVERY 1ST",
+      field: "exp",
+      barLabel: "XP Progress",
+      subText: (val) => `${val.toLocaleString()} EXP`,
+      badgeText: (val, hasUser) => `LVL ${String(hasUser ? getLevelInfo(val).level : 0).padStart(2, "0")}`,
+      progressPct: (val) => getLevelInfo(val).progressPct,
+    },
+    exp_all: {
+      label: "Lifetime EXP Leaderboard",
+      fancyTitle: "𝐿𝐼𝐹𝐸𝑇𝐼𝑀𝐸 𝐸𝑋𝑃 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "LIFETIME EXP LEADERBOARD",
+      subtitle: "TOP 10 ALL-TIME COMMUNITY ACTIVITY",
+      field: "expTotal",
+      barLabel: "Total XP",
+      subText: (val) => `${val.toLocaleString()} EXP`,
+      badgeText: (val) => `${val.toLocaleString()} XP`,
+      progressPct: pctOfTop,
+    },
+    petals: {
+      label: "Petals Leaderboard",
+      fancyTitle: "𝑃𝐸𝑇𝐴𝐿𝑆 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "PETALS LEADERBOARD",
+      subtitle: "TOP 10 RICHEST PETALS COLLECTORS",
+      field: "petals",
+      barLabel: "Petals Share",
+      subText: (val) => `${val.toLocaleString()} Petals`,
+      badgeText: (val) => `${val.toLocaleString()}`,
+      progressPct: pctOfTop,
+    },
+    sponsor: {
+      label: "Monthly Sponsor Leaderboard",
+      fancyTitle: "𝑀𝑂𝑁𝑇𝐻𝐿𝑌 𝑆𝑃𝑂𝑁𝑆𝑂𝑅 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "MONTHLY SPONSOR LEADERBOARD",
+      subtitle: "TOP 10 SPONSORS THIS MONTH • RESETS EVERY 1ST",
+      field: "sponsorMonthly",
+      barLabel: "Contribution",
+      subText: (val) => `${val.toLocaleString()} Coins`,
+      badgeText: (val) => `${val.toLocaleString()}`,
+      progressPct: pctOfTop,
+    },
+    sponsor_all: {
+      label: "Lifetime Sponsor Leaderboard",
+      fancyTitle: "𝐿𝐼𝐹𝐸𝑇𝐼𝑀𝐸 𝑆𝑃𝑂𝑁𝑆𝑂𝑅 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "LIFETIME SPONSOR LEADERBOARD",
+      subtitle: "TOP 10 ALL-TIME COMMUNITY SPONSORS",
+      field: "sponsorTotal",
+      barLabel: "Contribution",
+      subText: (val) => `${val.toLocaleString()} Coins`,
+      badgeText: (val) => `${val.toLocaleString()}`,
+      progressPct: pctOfTop,
+    },
+    coins: {
+      label: "Plato Coins Leaderboard",
+      fancyTitle: "𝐶𝑂𝐼𝑁𝑆 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "PLATO COINS LEADERBOARD",
+      subtitle: "TOP 10 RICHEST COIN HOLDERS",
+      field: "coins",
+      barLabel: "Coin Share",
+      subText: (val) => `${val.toLocaleString()} Coins`,
+      badgeText: (val) => `${val.toLocaleString()}`,
+      progressPct: pctOfTop,
+    },
+    pips: {
+      label: "Pips Leaderboard",
+      fancyTitle: "𝑃𝐼𝑃𝑆 𝐿𝐸𝐴𝐷𝐸𝑅𝐵𝑂𝐴𝑅𝐷",
+      title: "PIPS LEADERBOARD",
+      subtitle: "TOP 10 RICHEST PIPS HOLDERS",
+      field: "pips",
+      barLabel: "Pips Share",
+      subText: (val) => `${val.toLocaleString()} Pips`,
+      badgeText: (val) => `${val.toLocaleString()}`,
+      progressPct: pctOfTop,
+    },
+  };
 
-  // Latar belakang Dark Plum
-  const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-  bgGrad.addColorStop(0, "#1A0D16");
-  bgGrad.addColorStop(0.5, "#261221");
-  bgGrad.addColorStop(1, "#140A11");
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
-
-  // Glow pink lembut di bahagian atas
-  const glow = ctx.createRadialGradient(width / 2, 70, 20, width / 2, 70, 420);
-  glow.addColorStop(0, "rgba(249, 150, 177, 0.25)");
-  glow.addColorStop(1, "rgba(249, 150, 177, 0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, width, 300);
-
-  // Tajuk
-  ctx.textAlign = "center";
-  ctx.fillStyle = "#F996B1";
-  ctx.font = "bold 40px sans-serif";
-  ctx.fillText("PLATOMY HALL OF SPONSORS", width / 2, 78);
-
-  ctx.fillStyle = "#E8C5D0";
-  ctx.font = "600 20px sans-serif";
-  ctx.fillText("ALL-TIME TOP SPONSORS  •  PLATO COINS", width / 2, 114);
-
-  // Garisan pemisah
-  const lineGrad = ctx.createLinearGradient(120, 0, width - 120, 0);
-  lineGrad.addColorStop(0, "rgba(249, 150, 177, 0)");
-  lineGrad.addColorStop(0.5, "rgba(249, 150, 177, 0.8)");
-  lineGrad.addColorStop(1, "rgba(249, 150, 177, 0)");
-  ctx.fillStyle = lineGrad;
-  ctx.fillRect(120, 136, width - 240, 2);
-
-  // 10 Baris Kedudukan
-  const startY = 165;
-  const rowH = 74;
-  const gap = 10;
-  const padX = 48;
-  const rowW = width - padX * 2;
-
-  for (let i = 0; i < 10; i++) {
-    const y = startY + i * (rowH + gap);
-    const entry = top[i];
-
-    // Kad baris
-    drawRoundedRect(ctx, padX, y, rowW, rowH, 16);
-    if (i === 0 && entry) {
-      ctx.fillStyle = "rgba(255, 215, 0, 0.14)";
-      ctx.strokeStyle = "rgba(255, 215, 0, 0.55)";
-    } else if (i === 1 && entry) {
-      ctx.fillStyle = "rgba(220, 226, 235, 0.12)";
-      ctx.strokeStyle = "rgba(220, 226, 235, 0.45)";
-    } else if (i === 2 && entry) {
-      ctx.fillStyle = "rgba(205, 127, 50, 0.14)";
-      ctx.strokeStyle = "rgba(205, 127, 50, 0.5)";
-    } else {
-      ctx.fillStyle = entry ? "rgba(255, 255, 255, 0.06)" : "rgba(255, 255, 255, 0.025)";
-      ctx.strokeStyle = entry ? "rgba(249, 150, 177, 0.25)" : "rgba(255, 255, 255, 0.06)";
+  async function getLeaderboardConfigs() {
+    let local = {};
+    if (fs.existsSync(LEADERBOARD_CONFIG_PATH)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(LEADERBOARD_CONFIG_PATH, "utf8"));
+        if (raw && raw.channelId && raw.messageId) {
+          local = { exp: { channelId: raw.channelId, messageId: raw.messageId } };
+        } else if (raw) {
+          local = raw;
+        }
+      } catch {}
     }
-    ctx.lineWidth = 1.5;
-    ctx.fill();
+    const fromDb = await loadLeaderboardConfigsDB().catch(() => ({}));
+    return { ...local, ...fromDb };
+  }
+
+  async function saveLeaderboardConfig(category, channelId, messageId) {
+    await saveLeaderboardConfigDB(category, channelId, messageId).catch(() => {});
+    const current = await getLeaderboardConfigs();
+    current[category] = { channelId, messageId };
+    try {
+      fs.writeFileSync(LEADERBOARD_CONFIG_PATH, JSON.stringify(current, null, 2));
+    } catch {}
+  }
+
+  async function generateLeaderboardImage(category = "exp") {
+    const meta = LEADERBOARD_CATEGORIES[category] || LEADERBOARD_CATEGORIES.exp;
+    const W = 740;
+    const H = 805;
+    const S = 2;
+    const canvas = createCanvas(W * S, H * S);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(S, S);
+
+    const SANS = "sans-serif";
+    const SERIF = "serif";
+    const PINK = "#F996B1";
+    const PINK_SOFT = "#ffd3df";
+    const TEXT = "#fdf2f6";
+    const MUTED = "rgba(253, 242, 246, 0.58)";
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const showLevel = category === "exp";
+
+    // ---------- LATAR ----------
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(0, 0, W, H, 28);
+    ctx.clip();
+
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#170d1c");
+    bg.addColorStop(1, "#0c080f");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const glow = (x, y, r, c0, c1) => {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, c0);
+      g.addColorStop(1, c1);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    };
+    glow(W * 0.18, 0, 380, "rgba(249,150,177,0.38)", "rgba(249,150,177,0)");
+    glow(W * 0.95, H * 0.22, 340, "rgba(150,90,190,0.28)", "rgba(150,90,190,0)");
+    glow(W * 0.5, H, 420, "rgba(249,150,177,0.22)", "rgba(249,150,177,0)");
+    ctx.restore();
+
+    ctx.strokeStyle = "rgba(249,150,177,0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(0.5, 0.5, W - 1, H - 1, 28);
     ctx.stroke();
 
-    // Nombor kedudukan
-    ctx.textAlign = "center";
-    ctx.font = "bold 24px sans-serif";
-    ctx.fillStyle =
-      i === 0 ? "#FFD700" : i === 1 ? "#E0E6ED" : i === 2 ? "#E09F5A" : entry ? "#F996B1" : "#6B4E5C";
-    ctx.fillText(`#${i + 1}`, padX + 42, y + 46);
+    // ---------- DATA (Tapis ID sah & nilai > 0 sahaja) ----------
+    const candidates = [...wallets.entries()]
+      .filter(([id, data]) => /^\d{17,20}$/.test(id) && (data[meta.field] || 0) > 0)
+      .map(([id, data]) => ({ id, ...data }))
+      .sort((a, b) => (b[meta.field] || 0) - (a[meta.field] || 0));
 
-    if (!entry) {
-      ctx.textAlign = "left";
-      ctx.fillStyle = "#6B4E5C";
-      ctx.font = "italic 20px sans-serif";
-      ctx.fillText("Empty Slot", padX + 100, y + 45);
-      continue;
+    const targetGuild = client.guilds.cache.first() || null;
+    const players = [];
+
+    for (const entry of candidates) {
+      if (players.length >= 10) break;
+      const val = entry[meta.field] || 0;
+      try {
+        const member = targetGuild
+          ? await targetGuild.members.fetch(entry.id).catch(() => null)
+          : null;
+        const user = member?.user || (await client.users.fetch(entry.id));
+        if (!user) continue;
+
+        const name = member?.displayName || user.displayName || user.globalName || user.username || "User";
+        const initials = Array.from(name.trim()).slice(0, 2).join("").toUpperCase() || "--";
+        let img = null;
+        const avatarUrl = (member || user).displayAvatarURL({ extension: "png", size: 128 });
+        try {
+          img = await loadImage(avatarUrl);
+        } catch {}
+
+        const sub = meta.subText(val);
+        const sp = sub.indexOf(" ");
+        players.push({
+          hasUser: true,
+          name,
+          initials,
+          img,
+          num: sp > 0 ? sub.slice(0, sp) : sub,
+          unit: sp > 0 ? sub.slice(sp + 1) : "",
+          level: getLevelInfo(val).level,
+        });
+      } catch {
+        // Langkau ID yang gagal di-fetch supaya tidak keluar "Unknown"
+        continue;
+      }
     }
 
-    // Avatar bulat
-    const avSize = 48;
-    const avX = padX + 86;
-    const avY = y + (rowH - avSize) / 2;
+    // Penuhkan baki slot kosong dengan Empty Slot
+    while (players.length < 10) {
+      const sub = meta.subText(0);
+      const sp = sub.indexOf(" ");
+      players.push({
+        hasUser: false,
+        name: "Empty Slot",
+        initials: "--",
+        img: null,
+        num: sp > 0 ? sub.slice(0, sp) : sub,
+        unit: sp > 0 ? sub.slice(sp + 1) : "",
+        level: 0,
+      });
+    }
+
+    // ---------- HEADER ----------
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = PINK;
+    ctx.font = `700 15px ${SANS}`;
+    ctx.fillText(`PlatoMy  •  ${meta.label.replace(" Leaderboard", "")}`, W / 2, 32);
+
+    const tg = ctx.createLinearGradient(0, 42, 0, 84);
+    tg.addColorStop(0.15, "#ffffff");
+    tg.addColorStop(1, PINK);
+    ctx.fillStyle = tg;
+    ctx.font = `italic 700 46px ${SERIF}`;
+    ctx.fillText("Leaderboard", W / 2, 78);
+
+    ctx.fillStyle = MUTED;
+    ctx.font = `500 14.5px ${SANS}`;
+    const subtitle = meta.subtitle.charAt(0) + meta.subtitle.slice(1).toLowerCase();
+    ctx.fillText(subtitle, W / 2, 100);
+
+    // ---------- PODIUM (susunan 2 - 1 - 3, saiz besar) ----------
+    const cxs = [W / 2 - 230, W / 2, W / 2 + 230];
+    [1, 0, 2].forEach((pi, col) => {
+      const p = players[pi];
+      const n = pi + 1;
+      const first = n === 1;
+      const cx = cxs[col];
+      const r = first ? 58 : 44;
+      const cy = first ? 196 : 214;
+
+      ctx.globalAlpha = p.hasUser ? 1 : 0.45;
+
+      if (first) {
+        ctx.strokeStyle = PINK;
+        ctx.lineWidth = 1.4;
+        ctx.globalAlpha = p.hasUser ? 0.45 : 0.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 10, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = p.hasUser ? 0.18 : 0.08;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 20, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = p.hasUser ? 1 : 0.45;
+      }
+
+      drawAvatarRing(ctx, cx, cy, r, first ? 4.5 : 3.5, p);
+
+      if (first) {
+        ctx.save();
+        ctx.translate(cx, cy - r - 18);
+        ctx.rotate((-6 * Math.PI) / 180);
+        ctx.shadowColor = PINK;
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = "#f7c948";
+        ctx.beginPath();
+        ctx.moveTo(-17, 12);
+        ctx.lineTo(-17, -7);
+        ctx.lineTo(-8, 1);
+        ctx.lineTo(0, -12);
+        ctx.lineTo(8, 1);
+        ctx.lineTo(17, -7);
+        ctx.lineTo(17, 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      const br = first ? 18 : 15;
+      const by = cy + r - 2;
+      ctx.fillStyle = "#0c080f";
+      ctx.beginPath();
+      ctx.arc(cx, by, br + 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PINK;
+      ctx.beginPath();
+      ctx.arc(cx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#1b0f1c";
+      ctx.font = `italic 700 ${first ? 20 : 16.5}px ${SERIF}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(n), cx, by + 1);
+      ctx.textBaseline = "alphabetic";
+
+      ctx.fillStyle = TEXT;
+      ctx.font = `800 ${first ? 23 : 20.5}px ${SANS}`;
+      ctx.textAlign = "center";
+      ctx.fillText(fitText(ctx, p.name, first ? 230 : 200), cx, first ? 300 : 302);
+
+      const numSize = first ? 28 : 23;
+      const unitSize = first ? 15 : 13.5;
+      ctx.font = `italic 500 ${numSize}px ${SERIF}`;
+      const wNum = ctx.measureText(p.num).width;
+      ctx.font = `500 ${unitSize}px ${SANS}`;
+      const wUnit = p.unit ? ctx.measureText(p.unit).width : 0;
+      const startX = cx - (wNum + (p.unit ? 5 + wUnit : 0)) / 2;
+      const expY = 329;
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = first ? PINK_SOFT : PINK;
+      ctx.font = `italic 500 ${numSize}px ${SERIF}`;
+      ctx.fillText(p.num, startX, expY);
+
+      if (p.unit) {
+        ctx.fillStyle = MUTED;
+        ctx.font = `500 ${unitSize}px ${SANS}`;
+        ctx.fillText(p.unit, startX + wNum + 5, expY);
+      }
+
+      if (showLevel) {
+        ctx.textAlign = "center";
+        ctx.fillStyle = MUTED;
+        ctx.font = `700 ${first ? 14.5 : 14}px ${SANS}`;
+        ctx.fillText(`Level ${pad2(p.level)}`, cx, 349);
+      }
+
+      ctx.globalAlpha = 1;
+    });
+
+    // ---------- SENARAI #4 - #10 (TANPA BAR %) ----------
+    const listX = 18;
+    const listW = W - 36;
+    const listTop = 360;
+    const rowH = 57;
+
+    ctx.fillStyle = "rgba(255,255,255,0.045)";
+    ctx.beginPath();
+    ctx.roundRect(listX, listTop, listW, 8 + 7 * rowH, 20);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(249,150,177,0.2)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const nameX = 142;
+    const rightX = W - 32;
+
+    for (let i = 3; i < 10; i++) {
+      const p = players[i];
+      const row = i - 3;
+      const y0 = listTop + 4 + row * rowH;
+      const mid = y0 + rowH / 2;
+
+      ctx.globalAlpha = p.hasUser ? 1 : 0.45;
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = PINK;
+      ctx.font = `italic 700 28px ${SERIF}`;
+      ctx.fillText(String(i + 1), 50, mid + 10);
+
+      drawAvatarRing(ctx, 104, mid, 22, 2.5, p);
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = TEXT;
+      ctx.font = `700 22px ${SANS}`;
+      ctx.fillText(fitText(ctx, p.name, 360), nameX, mid + 7);
+
+      const expY = showLevel ? mid - 4 : mid + 8;
+      ctx.textAlign = "right";
+      ctx.font = `500 14px ${SANS}`;
+      const wUnit = p.unit ? ctx.measureText(p.unit).width : 0;
+      if (p.unit) {
+        ctx.fillStyle = MUTED;
+        ctx.fillText(p.unit, rightX, expY);
+      }
+
+      ctx.fillStyle = PINK_SOFT;
+      ctx.font = `italic 600 23px ${SERIF}`;
+      ctx.fillText(p.num, rightX - (p.unit ? wUnit + 4 : 0), expY);
+
+      if (showLevel) {
+        const label = `LVL ${pad2(p.level)}`;
+        ctx.font = `700 14px ${SANS}`;
+        const pw = ctx.measureText(label).width + 20;
+        const px = rightX - pw;
+        const py = mid + 4;
+
+        ctx.strokeStyle = "rgba(249,150,177,0.5)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, 22, 11);
+        ctx.stroke();
+
+        ctx.fillStyle = PINK;
+        ctx.textAlign = "center";
+        ctx.fillText(label, px + pw / 2, py + 15.5);
+      }
+
+      ctx.globalAlpha = 1;
+
+      if (row < 6) {
+        ctx.strokeStyle = "rgba(249,150,177,0.14)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(32, y0 + rowH - 0.5);
+        ctx.lineTo(W - 32, y0 + rowH - 0.5);
+        ctx.stroke();
+      }
+    }
+
+    // ---------- FOOTER ----------
+    const part1 = "Auto-update setiap 30 minit  ·  ";
+    ctx.font = `500 13.5px ${SANS}`;
+    const w1 = ctx.measureText(part1).width;
+    ctx.font = `700 13.5px ${SANS}`;
+    const w2 = ctx.measureText("PlatoMy").width;
+    const fx = W / 2 - (w1 + w2) / 2;
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = MUTED;
+    ctx.font = `500 13.5px ${SANS}`;
+    ctx.fillText(part1, fx, 792);
+    ctx.fillStyle = PINK;
+    ctx.font = `700 13.5px ${SANS}`;
+    ctx.fillText("PlatoMy", fx + w1, 792);
+
+    return new AttachmentBuilder(canvas.toBuffer("image/png"), { name: `leaderboard-${category}.png` });
+  }
+
+  function buildLeaderboardBox(category = "exp", extraNote = null) {
+    const meta = LEADERBOARD_CATEGORIES[category] || LEADERBOARD_CATEGORIES.exp;
+    const ts = Math.floor(Date.now() / 1000);
+    const fileName = `leaderboard-${category}.png`;
+
+    const footerLines = [
+      `-# <a:a_sparkle7:1563423627263877200> ╰┈➤ **Last Update:** <t:${ts}:R>`,
+    ];
+    if (extraNote) footerLines.push(`-# ${extraNote}`);
+
+    return new ContainerBuilder()
+      .addTextDisplayComponents(
+        txt(`### ˚₊‧꒰ა <a:PinkCrown:1549417235393683681> ${meta.fancyTitle} <a:PinkCrown:1549417235393683681> ໒꒱‧₊˚`)
+      )
+      .addSeparatorComponents(sep())
+      .addMediaGalleryComponents(
+        new MediaGalleryBuilder().addItems(
+          new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`)
+        )
+      )
+      .addTextDisplayComponents(txt(footerLines.join(NL)));
+  }
+
+  async function generateRankCard(user) {
+    const w = getWallet(user.id);
+    const lvl = getLevelInfo(w.exp);
+
+    const allSorted = [...wallets.entries()]
+      .filter(([id]) => /^\d{17,20}$/.test(id))
+      .map(([id, data]) => ({ id, exp: data.exp || 0 }))
+      .sort((a, b) => b.exp - a.exp);
+    const rankIdx = allSorted.findIndex((x) => x.id === user.id);
+    const rankNum = rankIdx >= 0 ? rankIdx + 1 : allSorted.length + 1;
+
+    const width = 760;
+    const height = 250;
+    const canvas = createCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+
+    const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+    bgGrad.addColorStop(0, "#12121a");
+    bgGrad.addColorStop(1, "#09090d");
+    ctx.fillStyle = bgGrad;
+    drawRoundRect(ctx, 8, 8, width - 16, height - 16, 24, true, false);
+
+    const orb1 = ctx.createRadialGradient(width - 80, 60, 10, width - 80, 60, 200);
+    orb1.addColorStop(0, "rgba(249, 150, 177, 0.25)");
+    orb1.addColorStop(1, "rgba(249, 150, 177, 0)");
+    ctx.fillStyle = orb1;
+    ctx.fillRect(8, 8, width - 16, height - 16);
+
+    ctx.strokeStyle = "rgba(249, 150, 177, 0.5)";
+    ctx.lineWidth = 2;
+    drawRoundRect(ctx, 8, 8, width - 16, height - 16, 24, false, true);
+
+    const avX = 105;
+    const avY = height / 2;
+    const avR = 58;
+
+    ctx.beginPath();
+    ctx.arc(avX, avY, avR + 4, 0, Math.PI * 2);
+    ctx.fillStyle = "#F996B1";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+    ctx.fillStyle = "#181822";
+    ctx.fill();
+
+    const displayName = user.displayName || user.globalName || user.username || "User";
     try {
-      const img = await loadImage(entry.avatar);
+      const avUrl = user.displayAvatarURL({ extension: "png", size: 256 });
+      const img = await loadImage(avUrl);
       ctx.save();
       ctx.beginPath();
-      ctx.arc(avX + avSize / 2, avY + avSize / 2, avSize / 2, 0, Math.PI * 2);
-      ctx.closePath();
+      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
       ctx.clip();
-      ctx.drawImage(img, avX, avY, avSize, avSize);
+      ctx.drawImage(img, avX - avR, avY - avR, avR * 2, avR * 2);
       ctx.restore();
-    } catch {}
+    } catch {
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 30px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(displayName.substring(0, 2).toUpperCase(), avX, avY + 10);
+    }
 
-    // Nama pemain
+    const infoX = 195;
     ctx.textAlign = "left";
     ctx.fillStyle = "#FFFFFF";
-    ctx.font = "bold 24px sans-serif";
-    const safeName = truncateText(ctx, entry.name, 420);
-    ctx.fillText(safeName, avX + avSize + 20, y + 45);
+    ctx.font = "bold 26px sans-serif";
+    const uName = displayName.length > 18 ? displayName.slice(0, 18) + "..." : displayName;
+    ctx.fillText(uName, infoX, 74);
 
-    // Jumlah Sponsor
+    ctx.fillStyle = "#F996B1";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText(`TIER: ${lvl.tier.toUpperCase()}  |  TOTAL: ${w.exp.toLocaleString()} EXP`, infoX, 100);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText("RANK", width - 165, 58);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "900 26px sans-serif";
+    ctx.fillText(`#${rankNum}`, width - 165, 88);
+
+    ctx.fillStyle = "rgba(249, 150, 177, 0.85)";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText("LEVEL", width - 45, 58);
+    ctx.fillStyle = "#F996B1";
+    ctx.font = "900 26px sans-serif";
+    ctx.fillText(`${lvl.level}/${MAX_LEVEL}`, width - 45, 88);
+
+    const barX = infoX;
+    const barW = width - infoX - 45;
+    const barY = 152;
+    const barH = 18;
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+    ctx.font = "bold 13px sans-serif";
+    const nextText = lvl.isMax
+      ? "MAX LEVEL REACHED!"
+      : `${lvl.expToNext.toLocaleString()} EXP to Level ${lvl.level + 1}`;
+    ctx.fillText(nextText, barX, barY - 12);
+
     ctx.textAlign = "right";
     ctx.fillStyle = "#F996B1";
-    ctx.font = "bold 24px sans-serif";
-    ctx.fillText(`${entry.amount.toLocaleString()} Coins`, padX + rowW - 28, y + 45);
-  }
-
-  // Footer
-  ctx.textAlign = "center";
-  ctx.fillStyle = "#9E7B8B";
-  ctx.font = "500 16px sans-serif";
-  ctx.fillText(`Auto-updates daily at 12:00 AM MYT  •  Last updated ${getMalaysiaTime()} MYT`, width / 2, height - 20);
-
-  return canvas.toBuffer("image/png");
-}
-
-function buildSponsorLeaderboardBox() {
-  return new ContainerBuilder()
-    .addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(
-        new MediaGalleryItemBuilder().setURL("attachment://sponsor-leaderboard.png")
-      )
-    )
-    .addTextDisplayComponents(
-      txt(`-# 🌸 All-Time Sponsor Leaderboard • Auto-refresh setiap hari jam 12:00 malam (${getMalaysiaTime()} MYT)`)
+    ctx.fillText(
+      `${lvl.currentLevelExp.toLocaleString()} / ${lvl.neededForNext.toLocaleString()} EXP (${lvl.progressPct}%)`,
+      barX + barW,
+      barY - 12
     );
-}
 
-export async function setupSponsorLeaderboard(interaction, wallets) {
-  const buf = await generateSponsorLeaderboardImage(interaction.client, wallets);
-  const file = new AttachmentBuilder(buf, { name: "sponsor-leaderboard.png" });
-  const msg = await interaction.channel.send({
-    components: [buildSponsorLeaderboardBox()],
-    files: [file],
-    flags: V2,
-    allowedMentions: NO_PING,
-  });
+    ctx.fillStyle = "rgba(255, 255, 255, 0.09)";
+    drawRoundRect(ctx, barX, barY, barW, barH, 9, true, false);
 
-  const cfg = loadLeaderboardConfig();
-  cfg.sponsor_all = { channelId: interaction.channel.id, messageId: msg.id };
-  saveLeaderboardConfig(cfg);
-  return msg;
-}
+    if (lvl.progressPct > 0) {
+      const fillGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      fillGrad.addColorStop(0, "#F996B1");
+      fillGrad.addColorStop(1, "#ffd1df");
+      ctx.fillStyle = fillGrad;
+      drawRoundRect(ctx, barX, barY, Math.max(18, (barW * lvl.progressPct) / 100), barH, 9, true, false);
+    }
 
-export async function updateSponsorLeaderboard(client, wallets) {
-  const cfg = loadLeaderboardConfig();
-  const entry = cfg.sponsor_all;
-  if (!entry?.channelId || !entry?.messageId) return;
+    ctx.textAlign = "right";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+    ctx.font = "bold 11px sans-serif";
+    ctx.fillText("PLATOMY RANK SYSTEM", width - 45, height - 26);
 
-  try {
-    const ch = await client.channels.fetch(entry.channelId).catch(() => null);
-    const msg = await ch?.messages.fetch(entry.messageId).catch(() => null);
-    if (!msg) return;
-
-    const buf = await generateSponsorLeaderboardImage(client, wallets);
-    const file = new AttachmentBuilder(buf, { name: "sponsor-leaderboard.png" });
-    await msg.edit({
-      components: [buildSponsorLeaderboardBox()],
-      files: [file],
-      flags: V2,
-      allowedMentions: NO_PING,
-    });
-  } catch (err) {
-    console.error("Ralat auto-update leaderboard [sponsor_all]:", err);
+    return new AttachmentBuilder(canvas.toBuffer("image/png"), { name: "myrank.png" });
   }
+
+  return {
+    LEADERBOARD_CATEGORIES,
+    getLeaderboardConfigs,
+    saveLeaderboardConfig,
+    generateLeaderboardImage,
+    buildLeaderboardBox,
+    generateRankCard,
+  };
 }
