@@ -508,6 +508,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           details,
           statusText: `🤍 Diterima oleh ${interaction.user}`,
           accepted: true,
+          closed: true,
         });
 
         await interaction.update({
@@ -518,7 +519,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
         await interaction.channel
           .send({
-            content: `🤍 <@${sponsorId}>, permintaan sponsor anda telah **diterima** oleh ${interaction.user}!`,
+            content: [
+              `🤍 <@${sponsorId}>, permintaan sponsor anda telah **diterima** oleh ${interaction.user}! Terima kasih banyak kerana sudi menyumbang & memeriahkan sambutan birthday PlatoMy! ✨`,
+              "🔒 *Ticket ini akan ditutup secara automatik dalam 3 saat...*",
+            ].join(NL),
             allowedMentions: { users: [sponsorId] },
           })
           .catch(() => {});
@@ -538,6 +542,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
               allowedMentions: NO_PING,
             })
             .catch(() => {});
+        }
+
+        if (interaction.channel?.isThread()) {
+          await sleep(3000);
+          await interaction.channel.setLocked(true, `Accepted & closed by ${interaction.user.tag}`).catch(() => {});
+          await interaction.channel.setArchived(true, `Accepted & closed by ${interaction.user.tag}`).catch(() => {});
         }
         return;
       }
