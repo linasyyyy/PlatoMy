@@ -512,9 +512,8 @@ export async function publishBirthdaySecretWishes(client) {
       const displayName = user ? user.displayName || user.username : "Birthday Star";
 
       const bulletList = list.map((w) => `${E_FLOWER} ${w.message}`).join(NL);
-      const safeDesc =
-        bulletList.length > 3500 ? bulletList.slice(0, 3500) + "
-..." : bulletList;
+          const safeDesc =
+        bulletList.length > 3500 ? bulletList.slice(0, 3500) + NL + "..." : bulletList;
 
       const batchBox = new ContainerBuilder()
         .addTextDisplayComponents(txt(`### ${E_SPARKLE} Secret Wishes for ${displayName} 💌`))
