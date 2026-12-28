@@ -9,32 +9,8 @@ export const commands = [
     ),
 
   new SlashCommandBuilder()
-    .setName("petals")
-    .setDescription("Tambah atau tolak ❀ Petals untuk ramai pemain serentak (Admin)")
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addStringOption((opt) =>
-      opt
-        .setName("action")
-        .setDescription("Tindakan")
-        .setRequired(true)
-        .addChoices(
-          { name: "Add Petals", value: "add" },
-          { name: "Deduct Petals", value: "deduct" }
-        )
-    )
-    .addIntegerOption((opt) =>
-      opt.setName("amount").setDescription("Jumlah ❀ Petals").setRequired(true).setMinValue(1)
-    )
-    .addStringOption((opt) =>
-      opt.setName("players").setDescription("Tag pemain (cth: @ali @abu)").setRequired(true)
-    )
-    .addStringOption((opt) =>
-      opt.setName("reason").setDescription("Sebab (pilihan)").setRequired(false)
-    ),
-
-  new SlashCommandBuilder()
     .setName("admin-wallet")
-    .setDescription("Urus baki Coins, Pips, Petals & Sponsor pemain (Admin)")
+    .setDescription("Urus baki Coins, Pips & Sponsor pemain (Admin)")
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addStringOption((opt) =>
       opt
@@ -46,8 +22,6 @@ export const commands = [
           { name: "Deduct Plato Coins", value: "deduct_coins" },
           { name: "Add Pips", value: "add_pips" },
           { name: "Deduct Pips", value: "deduct_pips" },
-          { name: "Add ❀ Petals", value: "add_petals" },
-          { name: "Deduct ❀ Petals", value: "deduct_petals" },
           { name: "Add Sponsor", value: "add_sponsor" },
           { name: "Check Wallet", value: "check" }
         )
@@ -73,14 +47,6 @@ export const commands = [
     ),
 
   new SlashCommandBuilder()
-    .setName("setup-shop")
-    .setDescription("Hantar panel Petals Shop di channel ini (Admin)")
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addStringOption((opt) =>
-      opt.setName("banner_url").setDescription("URL gambar banner (pilihan)").setRequired(false)
-    ),
-
-  new SlashCommandBuilder()
     .setName("setup-trading")
     .setDescription("Hantar panel PlatoMy Trading di channel ini (Admin)")
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -92,27 +58,9 @@ export const commands = [
     .addChannelOption((opt) =>
       opt
         .setName("chat_channel")
-        .setDescription("Channel untuk ucapan hari lahir (pilihan)")
+        .setDescription("Channel untuk wish hari lahir (pilihan)")
         .addChannelTypes(ChannelType.GuildText)
         .setRequired(false)
-    ),
-
-  new SlashCommandBuilder()
-    .setName("setup-leaderboard")
-    .setDescription("Tetapkan papan Leaderboard auto-update di channel ini (Admin)")
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addStringOption((opt) =>
-      opt
-        .setName("category")
-        .setDescription("Kategori Leaderboard")
-        .setRequired(true)
-        .addChoices(
-          { name: "❀ Petals Leaderboard", value: "petals" },
-          { name: "🌸 Monthly Sponsor Leaderboard", value: "sponsor" },
-          { name: "🌸 Lifetime Sponsor Leaderboard", value: "sponsor_all" },
-          { name: "🪙 Plato Coins Leaderboard", value: "coins" },
-          { name: "💠 Pips Leaderboard", value: "pips" }
-        )
     ),
 
   new SlashCommandBuilder()
