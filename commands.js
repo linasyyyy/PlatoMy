@@ -47,6 +47,11 @@ export const commands = [
     ),
 
   new SlashCommandBuilder()
+    .setName("setup-leaderboard")
+    .setDescription("Tetapkan All-Time Sponsor Leaderboard di channel ini (Admin)")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+  new SlashCommandBuilder()
     .setName("setup-trading")
     .setDescription("Hantar panel PlatoMy Trading di channel ini (Admin)")
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
