@@ -32,12 +32,14 @@ export const BIRTHDAY_SPONSOR_CHANNEL_ID = "1579006749170470995";
 const BIRTHDAY_ROLE_KEYWORD = "it's my birthday";
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// Sumber gambar segar (auto-fetch supaya tidak expired)
+// Sumber gambar segar (auto-fetch supaya tidak expired) + Fallback URL
 const MEDIA_CHANNEL_ID = "1556946394239991848";
 const DIVIDER_MSG_ID = "1562348901443309568";
 const BANNER_MSG_ID = "1587019730060054619";
 const DEFAULT_DIVIDER_URL =
   "https://cdn.discordapp.com/attachments/1556946394239991848/1562348900705374259/IMG_6986.gif?ex=6b33504c&is=6b31fecc&hm=c5f1d6067845c3a043721262fdb22a4ce0d69c4eb5d7689c7782aa8b413a3a8e&";
+const DEFAULT_BANNER_URL =
+  "https://cdn.discordapp.com/attachments/1556946394239991848/1587019729720049744/Untitled_design.png?ex=6b336acc&is=6b32194c&hm=a59602cc70b338db4e8a151f11bf780d191071db51814b9eca0fe9d1107b6eec&";
 
 // Custom Emojis
 const E_CROWN = "<a:PinkCrown:1549417235393683681>";
@@ -66,17 +68,19 @@ function extractImageFromMsg(msg) {
 export async function fetchBirthdayMedia(client) {
   try {
     const ch = await client.channels.fetch(MEDIA_CHANNEL_ID).catch(() => null);
-    if (!ch?.isTextBased()) return { dividerUrl: DEFAULT_DIVIDER_URL, bannerUrl: null };
+    if (!ch?.isTextBased()) {
+      return { dividerUrl: DEFAULT_DIVIDER_URL, bannerUrl: DEFAULT_BANNER_URL };
+    }
     const [divMsg, banMsg] = await Promise.all([
       ch.messages.fetch(DIVIDER_MSG_ID).catch(() => null),
       ch.messages.fetch(BANNER_MSG_ID).catch(() => null),
     ]);
     return {
       dividerUrl: extractImageFromMsg(divMsg) || DEFAULT_DIVIDER_URL,
-      bannerUrl: extractImageFromMsg(banMsg),
+      bannerUrl: extractImageFromMsg(banMsg) || DEFAULT_BANNER_URL,
     };
   } catch {
-    return { dividerUrl: DEFAULT_DIVIDER_URL, bannerUrl: null };
+    return { dividerUrl: DEFAULT_DIVIDER_URL, bannerUrl: DEFAULT_BANNER_URL };
   }
 }
 
@@ -196,7 +200,7 @@ export function buildBirthdayCornerBox(data, media = {}) {
       : `╰─ ${E_SPARKLE} tiada sambutan dalam 30 hari terdekat`;
 
   const headerBody = [
-    `### ˚₊‧꒰ა ${E_CROWN} 𝑃𝐿𝐴𝑇𝑂𝑀𝑌 𝐵𝐼𝑅𝑇𝐻𝐷𝐴𝑌 ${E_CROWN} ໒꒱‧₊˚`,
+    `## ˚₊‧꒰ა ${E_CROWN} 𝑃𝐿𝐴𝑇𝑂𝑀𝑌 𝐵𝐼𝑅𝑇𝐻𝐷𝐴𝑌 ${E_CROWN} ໒꒱‧₊˚`,
     `${E_BOW} little notes & sweet wishes in <#${partyChannelId}>.`,
   ].join(NL);
 
@@ -216,6 +220,7 @@ export function buildBirthdayCornerBox(data, media = {}) {
 
   const box = new ContainerBuilder();
   const dividerUrl = media.dividerUrl || DEFAULT_DIVIDER_URL;
+  const bannerUrl = media.bannerUrl || DEFAULT_BANNER_URL;
 
   // Susunan gambar bertingkat: Divider Atas -> Banner -> Divider Bawah
   if (dividerUrl) {
@@ -223,9 +228,9 @@ export function buildBirthdayCornerBox(data, media = {}) {
       new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(dividerUrl))
     );
   }
-  if (media.bannerUrl) {
+  if (bannerUrl) {
     box.addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(media.bannerUrl))
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(bannerUrl))
     );
   }
   if (dividerUrl) {
