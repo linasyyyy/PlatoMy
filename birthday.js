@@ -36,6 +36,8 @@ const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Se
 const MEDIA_CHANNEL_ID = "1556946394239991848";
 const DIVIDER_MSG_ID = "1562348901443309568";
 const BANNER_MSG_ID = "1587019730060054619";
+const DEFAULT_DIVIDER_URL =
+  "https://cdn.discordapp.com/attachments/1556946394239991848/1562348900705374259/IMG_6986.gif?ex=6b33504c&is=6b31fecc&hm=c5f1d6067845c3a043721262fdb22a4ce0d69c4eb5d7689c7782aa8b413a3a8e&";
 
 // Custom Emojis
 const E_CROWN = "<a:PinkCrown:1549417235393683681>";
@@ -64,17 +66,17 @@ function extractImageFromMsg(msg) {
 export async function fetchBirthdayMedia(client) {
   try {
     const ch = await client.channels.fetch(MEDIA_CHANNEL_ID).catch(() => null);
-    if (!ch?.isTextBased()) return { dividerUrl: null, bannerUrl: null };
+    if (!ch?.isTextBased()) return { dividerUrl: DEFAULT_DIVIDER_URL, bannerUrl: null };
     const [divMsg, banMsg] = await Promise.all([
       ch.messages.fetch(DIVIDER_MSG_ID).catch(() => null),
       ch.messages.fetch(BANNER_MSG_ID).catch(() => null),
     ]);
     return {
-      dividerUrl: extractImageFromMsg(divMsg),
+      dividerUrl: extractImageFromMsg(divMsg) || DEFAULT_DIVIDER_URL,
       bannerUrl: extractImageFromMsg(banMsg),
     };
   } catch {
-    return { dividerUrl: null, bannerUrl: null };
+    return { dividerUrl: DEFAULT_DIVIDER_URL, bannerUrl: null };
   }
 }
 
@@ -213,11 +215,12 @@ export function buildBirthdayCornerBox(data, media = {}) {
     .setStyle(ButtonStyle.Secondary);
 
   const box = new ContainerBuilder();
+  const dividerUrl = media.dividerUrl || DEFAULT_DIVIDER_URL;
 
   // Susunan gambar bertingkat: Divider Atas -> Banner -> Divider Bawah
-  if (media.dividerUrl) {
+  if (dividerUrl) {
     box.addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(media.dividerUrl))
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(dividerUrl))
     );
   }
   if (media.bannerUrl) {
@@ -225,9 +228,9 @@ export function buildBirthdayCornerBox(data, media = {}) {
       new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(media.bannerUrl))
     );
   }
-  if (media.dividerUrl) {
+  if (dividerUrl) {
     box.addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(media.dividerUrl))
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(dividerUrl))
     );
   }
 
@@ -512,7 +515,7 @@ export async function publishBirthdaySecretWishes(client) {
       const displayName = user ? user.displayName || user.username : "Birthday Star";
 
       const bulletList = list.map((w) => `${E_FLOWER} ${w.message}`).join(NL);
-          const safeDesc =
+      const safeDesc =
         bulletList.length > 3500 ? bulletList.slice(0, 3500) + NL + "..." : bulletList;
 
       const batchBox = new ContainerBuilder()
