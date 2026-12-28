@@ -49,7 +49,9 @@ import { walletBox, walletLogBox } from "./wallet.js";
 import { handleYapperActivity, cleanupInactiveYappers } from "./leveling.js";
 import { acceptedTrades, buildTradePanel, buildTradeList, createTradeChannel } from "./trading.js";
 import {
+  BIRTHDAY_PARTY_CHANNEL_ID,
   BIRTHDAY_SPONSOR_CHANNEL_ID,
+  fetchBirthdayMedia,
   getBirthdayData,
   saveBirthdayConfig,
   saveUserBirthday,
@@ -64,6 +66,7 @@ import {
   filterSecretWish,
   recordSecretWish,
 } from "./birthday.js";
+import { setupSponsorLeaderboard, updateSponsorLeaderboard } from "./leaderboard.js";
 import { createRumbleSystem } from "./rumble.js";
 import { generateWheelGif } from "./wheelspin.js";
 
@@ -97,10 +100,10 @@ const { rumbleMap, rumbleOpenBox, createRumble } = createRumbleSystem({ getWalle
 function extractSponsorFields(components) {
   const allText = collectText(components).join(NL);
   const gift = ((allText.split("**Prize:**")[1] || "").split(NL)[0] || "").trim() || "-";
-  const noteLines = ((allText.split("**Note:**")[1] || "").split("**Status:**")[0] || "").split(NL);
-  if (noteLines.length > 1) noteLines.pop();
-  const note = noteLines.join(NL).trim() || "Tiada";
-  return { gift, note };
+  const detailLines = ((allText.split("**Details:**")[1] || "").split("**Status:**")[0] || "").split(NL);
+  if (detailLines.length > 1) detailLines.pop();
+  const details = detailLines.join(NL).trim() || "Tiada";
+  return { gift, details };
 }
 
 // ================= WHEEL SPIN LOBBY =================
@@ -155,6 +158,13 @@ client.once(Events.ClientReady, async (c) => {
 
   // Semakan Murai Yappers setiap jam
   cron.schedule("0 * * * *", () => cleanupInactiveYappers(client));
+
+  // Auto-update All-Time Sponsor Leaderboard 1 hari sekali (00:00 MYT)
+  cron.schedule(
+    "0 0 * * *",
+    () => updateSponsorLeaderboard(client, wallets),
+    { timezone: "Asia/Kuala_Lumpur" }
+  );
 
   // Semakan harian Birthday Corner (00:00 MYT)
   cron.schedule(
@@ -297,6 +307,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
 
+      if (name === "setup-leaderboard") {
+        if (!isAdmin(interaction)) {
+          return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
+        }
+        await interaction.deferReply({ ephemeral: true });
+        await setupSponsorLeaderboard(interaction, wallets);
+        return interaction.editReply({
+          content: "✅ **All-Time Sponsor Leaderboard** berjaya ditetapkan dan akan auto-update setiap hari jam 12:00 malam!",
+        });
+      }
+
       if (name === "setup-trading") {
         if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
         const listChannel = findChannel(interaction.guild, TRADING_LIST_CHANNEL_NAME);
@@ -308,14 +329,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (name === "setup-birthday") {
         if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
         await interaction.deferReply({ ephemeral: true });
-        const chatChannel = interaction.options.getChannel("chat_channel") || interaction.channel;
+        const chatChannel = interaction.options.getChannel("chat_channel");
+        const partyChannelId = chatChannel ? chatChannel.id : BIRTHDAY_PARTY_CHANNEL_ID;
         const bData = await getBirthdayData();
-        bData.config = { channelId: interaction.channel.id, chatChannelId: chatChannel.id, messageId: null };
-        const msg = await interaction.channel.send({ components: [buildBirthdayCornerBox(bData)], flags: V2, allowedMentions: NO_PING });
-        await saveBirthdayConfig(interaction.channel.id, chatChannel.id, msg.id);
+        bData.config = { channelId: interaction.channel.id, chatChannelId: partyChannelId, messageId: null };
+        const media = await fetchBirthdayMedia(client);
+        const msg = await interaction.channel.send({
+          components: [buildBirthdayCornerBox(bData, media)],
+          flags: V2,
+          allowedMentions: NO_PING,
+        });
+        await saveBirthdayConfig(interaction.channel.id, partyChannelId, msg.id);
         await runDailyBirthdayRoutine(client).catch((err) => console.error("Ralat setup-birthday routine:", err));
         return interaction.editReply({
-          content: `✅ **PlatoMy Birthday** berjaya ditetapkan di <#${interaction.channel.id}> (disimpan ke Neon) dan akan auto-refresh setiap jam 12:00 malam!`,
+          content: `✅ **PlatoMy Birthday** berjaya ditetapkan di <#${interaction.channel.id}> (sambutan di <#${partyChannelId}>) dan akan auto-refresh setiap jam 12:00 malam!`,
         });
       }
 
@@ -465,9 +492,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       if (id.startsWith("bday_sponsor:")) {
         const [, targetId, dateKey] = id.split(":");
-        if (interaction.user.id === targetId) {
-          return interaction.reply({ content: "❌ Anda tidak boleh sponsor hari jadi sendiri!", ephemeral: true });
-        }
         return interaction.showModal(buildBirthdaySponsorModal(targetId, dateKey));
       }
 
@@ -475,20 +499,19 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (!isAdmin(interaction)) {
           return interaction.reply({ content: "❌ Hanya Administrator boleh terima permintaan sponsor!", ephemeral: true });
         }
-        const [, sponsorId, targetId] = id.split(":");
-        const { gift, note } = extractSponsorFields(interaction.message.components);
+        const [, sponsorId] = id.split(":");
+        const { gift, details } = extractSponsorFields(interaction.message.components);
 
         const updatedBox = buildSponsorRequestBox({
           sponsorId,
-          targetId,
           gift,
-          note,
+          details,
           statusText: `🤍 Diterima oleh ${interaction.user}`,
           accepted: true,
         });
 
         await interaction.update({
-          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request <@${sponsorId}> for <@${targetId}>! ꪆৎ`), updatedBox],
+          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request <@${sponsorId}>! ꪆৎ`), updatedBox],
           flags: V2,
           allowedMentions: NO_PING,
         });
@@ -504,9 +527,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (logChannel) {
           const logLines = [
             `<a:PinkArrow:1549417772726095973> **Sponsor:** <@${sponsorId}> (\`${sponsorId}\`)`,
-            `<a:PinkArrow:1549417772726095973> **Penerima:** <@${targetId}> (\`${targetId}\`)`,
             `<a:pinkgift:1574295305996869702> **Prize:** ${gift}`,
-            `🫧 **Note:** ${note}`,
+            `🫧 **Details:** ${details}`,
             `🤍 **Diterima oleh:** ${interaction.user}`,
           ].join(NL);
           await logChannel
@@ -524,21 +546,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (!isAdmin(interaction)) {
           return interaction.reply({ content: "❌ Hanya Administrator boleh tutup permintaan sponsor!", ephemeral: true });
         }
-        const [, sponsorId, targetId] = id.split(":");
-        const { gift, note } = extractSponsorFields(interaction.message.components);
+        const [, sponsorId] = id.split(":");
+        const { gift, details } = extractSponsorFields(interaction.message.components);
 
         const closedBox = buildSponsorRequestBox({
           sponsorId,
-          targetId,
           gift,
-          note,
+          details,
           statusText: `🔒 Ditutup oleh ${interaction.user}`,
           accepted: true,
           closed: true,
         });
 
         await interaction.update({
-          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request <@${sponsorId}> for <@${targetId}>! ꪆৎ`), closedBox],
+          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request <@${sponsorId}>! ꪆৎ`), closedBox],
           flags: V2,
           allowedMentions: NO_PING,
         });
@@ -547,8 +568,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (logChannel) {
           const logLines = [
             `<a:PinkArrow:1549417772726095973> **Sponsor:** <@${sponsorId}> (\`${sponsorId}\`)`,
-            `<a:PinkArrow:1549417772726095973> **Penerima:** <@${targetId}> (\`${targetId}\`)`,
             `<a:pinkgift:1574295305996869702> **Prize:** ${gift}`,
+            `🫧 **Details:** ${details}`,
             `🔒 **Ditutup oleh:** ${interaction.user}`,
           ].join(NL);
           await logChannel
@@ -891,13 +912,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       if (interaction.customId.startsWith("bday_sponsor_modal:")) {
-        const [, targetId] = interaction.customId.split(":");
-        if (interaction.user.id === targetId) {
-          return interaction.reply({ content: "❌ Anda tidak boleh sponsor hari jadi sendiri!", ephemeral: true });
-        }
-
         const gift = interaction.fields.getTextInputValue("bs_gift").trim();
-        const note = interaction.fields.getTextInputValue("bs_note").trim();
+        const details = interaction.fields.getTextInputValue("bs_details").trim();
 
         const sponsorChannel = await client.channels.fetch(BIRTHDAY_SPONSOR_CHANNEL_ID).catch(() => null);
         if (!sponsorChannel?.isTextBased()) {
@@ -908,9 +924,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
         const sponsorBox = buildSponsorRequestBox({
           sponsorId: interaction.user.id,
-          targetId,
           gift,
-          note,
+          details,
         });
 
         let dest = sponsorChannel;
@@ -930,7 +945,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
 
         await dest.send({
-          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request ${interaction.user} for <@${targetId}>! ꪆৎ`), sponsorBox],
+          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request ${interaction.user}! ꪆৎ`), sponsorBox],
           flags: V2,
           allowedMentions: { users: [interaction.user.id] },
         });
