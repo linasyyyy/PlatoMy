@@ -94,6 +94,15 @@ startAutosave(wallets);
 
 const { rumbleMap, rumbleOpenBox, createRumble } = createRumbleSystem({ getWallet });
 
+function extractSponsorFields(components) {
+  const allText = collectText(components).join(NL);
+  const gift = ((allText.split("**Prize:**")[1] || "").split(NL)[0] || "").trim() || "-";
+  const noteLines = ((allText.split("**Note:**")[1] || "").split("**Status:**")[0] || "").split(NL);
+  if (noteLines.length > 1) noteLines.pop();
+  const note = noteLines.join(NL).trim() || "Tiada";
+  return { gift, note };
+}
+
 // ================= WHEEL SPIN LOBBY =================
 const spinGames = new Map();
 
@@ -467,10 +476,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           return interaction.reply({ content: "❌ Hanya Administrator boleh terima permintaan sponsor!", ephemeral: true });
         }
         const [, sponsorId, targetId] = id.split(":");
-        const allText = collectText(interaction.message.components).join(NL);
-        const gift = allText.match(/\*\*Prize:\*\*\s*(.+)/)?.[1]?.trim() || "-";
-        const note = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)(?=
-.*?\*\*Status:\*\*|$)/)?.[1]?.trim() || "Tiada";
+        const { gift, note } = extractSponsorFields(interaction.message.components);
 
         const updatedBox = buildSponsorRequestBox({
           sponsorId,
@@ -519,10 +525,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           return interaction.reply({ content: "❌ Hanya Administrator boleh tutup permintaan sponsor!", ephemeral: true });
         }
         const [, sponsorId, targetId] = id.split(":");
-        const allText = collectText(interaction.message.components).join(NL);
-        const gift = allText.match(/\*\*Prize:\*\*\s*(.+)/)?.[1]?.trim() || "-";
-        const note = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)(?=
-.*?\*\*Status:\*\*|$)/)?.[1]?.trim() || "Tiada";
+        const { gift, note } = extractSponsorFields(interaction.message.components);
 
         const closedBox = buildSponsorRequestBox({
           sponsorId,
