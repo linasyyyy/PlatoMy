@@ -54,15 +54,23 @@ const E_GIFT = "<a:pinkgift:1574295305996869702>";
 const BLOCKED_WORDS_REGEX =
   /\b(fuck|shit|bitch|asshole|cunt|bastard|slut|whore|kys|babi|pukimak|kimak|lancau|butoh|pantat|bodoh|bangang|celaka|haramjadah|anjing|sundal)\b/i;
 
-function extractImageFromMsg(msg) {
+function extractImageFromMsg(msg, preferredName = null) {
   if (!msg) return null;
-  const att = msg.attachments?.first();
-  if (att?.url) return att.url;
+  if (msg.attachments?.size) {
+    const list = [...msg.attachments.values()].filter(
+      (a) => !a.name?.toLowerCase().includes("img_3117")
+    );
+    if (preferredName) {
+      const match = list.find((a) => a.name?.toLowerCase() === preferredName.toLowerCase());
+      if (match?.url) return match.url;
+    }
+    if (list[0]?.url) return list[0].url;
+  }
   const emb = msg.embeds?.[0];
-  if (emb?.image?.url) return emb.image.url;
-  if (emb?.thumbnail?.url) return emb.thumbnail.url;
+  if (emb?.image?.url && !emb.image.url.includes("IMG_3117")) return emb.image.url;
+  if (emb?.thumbnail?.url && !emb.thumbnail.url.includes("IMG_3117")) return emb.thumbnail.url;
   const urlMatch = msg.content?.match(/https?:\/\/\S+/);
-  return urlMatch ? urlMatch[0] : null;
+  return urlMatch && !urlMatch[0].includes("IMG_3117") ? urlMatch[0] : null;
 }
 
 export async function fetchBirthdayMedia(client) {
@@ -76,7 +84,7 @@ export async function fetchBirthdayMedia(client) {
       ch.messages.fetch(BANNER_MSG_ID).catch(() => null),
     ]);
     return {
-      dividerUrl: extractImageFromMsg(divMsg) || DEFAULT_DIVIDER_URL,
+      dividerUrl: extractImageFromMsg(divMsg, "IMG_6986.gif") || DEFAULT_DIVIDER_URL,
       bannerUrl: extractImageFromMsg(banMsg) || DEFAULT_BANNER_URL,
     };
   } catch {
