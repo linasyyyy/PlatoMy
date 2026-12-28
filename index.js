@@ -3,7 +3,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
-  PermissionFlagsBits,
+  ChannelType,
   REST,
   Routes,
   ActionRowBuilder,
@@ -46,22 +46,10 @@ import {
   collectText,
 } from "./utils.js";
 import { walletBox, walletLogBox } from "./wallet.js";
-import {
-  PETALS_PER_COIN,
-  PETALS_PER_PIP,
-  SHOP_COINS_EMOJI,
-  SHOP_PIPS_EMOJI,
-  buildShopPanel,
-  buildShopModal,
-  buildShopReceiptBox,
-  buildCalcModal,
-  buildCalcResultBox,
-} from "./shop.js";
 import { handleYapperActivity, cleanupInactiveYappers } from "./leveling.js";
 import { acceptedTrades, buildTradePanel, buildTradeList, createTradeChannel } from "./trading.js";
 import {
   BIRTHDAY_SPONSOR_CHANNEL_ID,
-  filterSecretWish,
   getBirthdayData,
   saveBirthdayConfig,
   saveUserBirthday,
@@ -69,13 +57,13 @@ import {
   buildBirthdayCornerBox,
   refreshBirthdayBoard,
   runDailyBirthdayRoutine,
+  publishBirthdaySecretWishes,
   buildSecretWishModal,
   buildBirthdaySponsorModal,
   buildSponsorRequestBox,
+  filterSecretWish,
   recordSecretWish,
-  publishBirthdaySecretWishes,
 } from "./birthday.js";
-import { createLeaderboardSystem } from "./leaderboard.js";
 import { createRumbleSystem } from "./rumble.js";
 import { generateWheelGif } from "./wheelspin.js";
 
@@ -98,21 +86,11 @@ function getWallet(id) {
   if (!wallets.has(id)) {
     wallets.set(id, { coins: 0, pips: 0, petals: 0, exp: 0, expTotal: 0, sponsorTotal: 0, sponsorMonthly: 0 });
   }
-  const w = wallets.get(id);
-  if (typeof w.petals !== "number") w.petals = 0;
-  return w;
+  return wallets.get(id);
 }
 
 await loadWallets(wallets);
 startAutosave(wallets);
-
-const {
-  LEADERBOARD_CATEGORIES,
-  getLeaderboardConfigs,
-  saveLeaderboardConfig,
-  generateLeaderboardImage,
-  buildLeaderboardBox,
-} = createLeaderboardSystem({ client, wallets });
 
 const { rumbleMap, rumbleOpenBox, createRumble } = createRumbleSystem({ getWallet });
 
@@ -166,35 +144,6 @@ client.once(Events.ClientReady, async (c) => {
     console.error("Gagal mendaftarkan slash commands:", error);
   }
 
-  // Auto-update leaderboard setiap 30 minit
-  cron.schedule(
-    "*/30 * * * *",
-    async () => {
-      const configs = await getLeaderboardConfigs();
-      for (const [category, cfg] of Object.entries(configs)) {
-        if (!LEADERBOARD_CATEGORIES[category]) continue;
-        if (!cfg?.channelId || !cfg?.messageId) continue;
-        try {
-          const channel = await client.channels.fetch(cfg.channelId).catch(() => null);
-          const message = await channel?.messages.fetch(cfg.messageId).catch(() => null);
-          if (!message) continue;
-          const attachment = await generateLeaderboardImage(category);
-          await message.edit({
-            components: [buildLeaderboardBox(category)],
-            files: [attachment],
-            attachments: [],
-            flags: V2,
-          });
-          console.log(`✅ Auto-update leaderboard [${category}] berjaya!`);
-          await sleep(1500);
-        } catch (err) {
-          console.error(`Ralat auto-update leaderboard [${category}]:`, err);
-        }
-      }
-    },
-    { timezone: "Asia/Kuala_Lumpur" }
-  );
-
   // Semakan Murai Yappers setiap jam
   cron.schedule("0 * * * *", () => cleanupInactiveYappers(client));
 
@@ -212,55 +161,28 @@ client.once(Events.ClientReady, async (c) => {
     { timezone: "Asia/Kuala_Lumpur" }
   );
 
-  // Terbit Secret Wishes malam (21:00 MYT)
+  // Terbit batch Secret Wishes setiap 9:00 malam (MYT)
   cron.schedule(
     "0 21 * * *",
     async () => {
       try {
-        console.log("Menerbitkan Secret Wishes jam 9:00 malam...");
+        console.log("Menerbitkan batch Secret Wishes...");
         await publishBirthdaySecretWishes(client);
       } catch (err) {
-        console.error("Ralat terbit Secret Wishes:", err);
+        console.error("Ralat batch Secret Wishes:", err);
       }
     },
     { timezone: "Asia/Kuala_Lumpur" }
   );
 
-  // Auto-reset bulanan (Sponsor Bulanan sahaja)
+  // Auto-reset Sponsor Bulanan setiap 1 haribulan
   cron.schedule(
     "0 0 1 * *",
     async () => {
-      try {
-        console.log("Memulakan proses auto-reset bulanan...");
-        for (const [, data] of wallets.entries()) {
-          data.sponsorMonthly = 0;
-        }
-        const configs = await getLeaderboardConfigs();
-        const cfg = configs.sponsor;
-        if (cfg?.channelId && cfg?.messageId) {
-          const channel = await client.channels.fetch(cfg.channelId).catch(() => null);
-          if (channel) {
-            await channel
-              .send(`🎉 **${LEADERBOARD_CATEGORIES.sponsor.label} telah tamat! Papan telah diset semula untuk bulan baharu. Semoga berjaya!** 🌸`)
-              .catch(() => {});
-            const message = await channel.messages.fetch(cfg.messageId).catch(() => null);
-            if (message) {
-              const attachment = await generateLeaderboardImage("sponsor");
-              await message
-                .edit({
-                  components: [buildLeaderboardBox("sponsor", "Bulan Baharu • Papan telah diset semula")],
-                  files: [attachment],
-                  attachments: [],
-                  flags: V2,
-                })
-                .catch(() => {});
-            }
-          }
-        }
-        console.log("✅ Reset bulanan selesai!");
-      } catch (err) {
-        console.error("Ralat semasa auto-reset bulanan:", err);
+      for (const [, data] of wallets.entries()) {
+        data.sponsorMonthly = 0;
       }
+      console.log("✅ Reset sponsor bulanan selesai!");
     },
     { timezone: "Asia/Kuala_Lumpur" }
   );
@@ -270,75 +192,10 @@ client.once(Events.ClientReady, async (c) => {
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
 
-  const raw = message.content.trim();
-  const content = raw.toLowerCase();
+  const content = message.content.trim().toLowerCase();
 
   if (content === "!wallet" || content === "!bank") {
     await message.reply({ components: [walletBox(getWallet(message.author.id))], flags: V2 });
-    return;
-  }
-
-  // !petals add <jumlah> @p1 @p2  ATAU  !petals deduct <jumlah> @p1 @p2
-  if (content === "!petals" || content.startsWith("!petals ")) {
-    if (!message.member?.permissions?.has(PermissionFlagsBits.Administrator)) {
-      await message.reply("❌ Hanya Administrator boleh guna command `!petals`!");
-      return;
-    }
-
-    const args = raw.split(/\s+/).slice(1);
-    const mode = args[0]?.toLowerCase();
-    if (!["add", "deduct"].includes(mode)) {
-      await message.reply(
-        [
-          "❌ Format salah! Guna:",
-          "`!petals add <jumlah> @player1 @player2`",
-          "`!petals deduct <jumlah> @player1 @player2`",
-        ].join(NL)
-      );
-      return;
-    }
-
-    const amountArg = args.slice(1).find((a) => /^\d+$/.test(a));
-    const amount = amountArg ? parseInt(amountArg, 10) : NaN;
-    const targets = [...message.mentions.users.values()];
-
-    if (isNaN(amount) || amount <= 0 || targets.length === 0) {
-      await message.reply(
-        [
-          "❌ Sila masukkan jumlah nombor (> 0) dan tag sekurang-kurangnya seorang pemain!",
-          "Contoh: `!petals add 50 @player1 @player2`",
-        ].join(NL)
-      );
-      return;
-    }
-
-    const isAdd = mode === "add";
-    const actionTitle = isAdd ? "❀ Petals Added (Bulk)" : "❀ Petals Deducted (Bulk)";
-    const logChannel = findChannel(message.guild, WALLET_LOG_CHANNEL_NAME);
-
-    for (const user of targets) {
-      const w = getWallet(user.id);
-      w.petals = isAdd ? (w.petals || 0) + amount : Math.max(0, (w.petals || 0) - amount);
-
-      if (logChannel) {
-        const desc = `Berjaya ${isAdd ? "menambah" : "menolak"} **${amount.toLocaleString()} ❀ Petals** ${isAdd ? "kepada" : "daripada"} ${user}.`;
-        await logChannel
-          .send({
-            components: [
-              walletLogBox({ actionTitle, target: user, admin: message.author, details: desc, reason: "Command !petals", w }),
-            ],
-            flags: V2,
-            allowedMentions: NO_PING,
-          })
-          .catch(() => {});
-      }
-    }
-
-    const mentionList = targets.map((u) => `<@${u.id}>`).join(", ");
-    await message.reply({
-      content: `✅ Berjaya ${isAdd ? "menambah" : "menolak"} **${amount.toLocaleString()} ❀ Petals** ${isAdd ? "kepada" : "daripada"} **${targets.length} pemain**: ${mentionList}`,
-      allowedMentions: NO_PING,
-    });
     return;
   }
 
@@ -370,63 +227,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
       }
 
-      if (name === "petals") {
-        if (!isAdmin(interaction)) {
-          return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
-        }
-        const action = interaction.options.getString("action");
-        const amount = interaction.options.getInteger("amount");
-        const playersRaw = interaction.options.getString("players");
-        const reason = interaction.options.getString("reason") || "Tiada sebab dinyatakan";
-
-        const userIds = [...new Set([...playersRaw.matchAll(/<@!?(\d+)>/g)].map((m) => m[1]))];
-        if (userIds.length === 0) {
-          return interaction.reply({ content: "❌ Tiada pemain yang di-tag! Sila tag sekurang-kurangnya seorang pemain (cth: `@ali @abu`).", ephemeral: true });
-        }
-
-        const isAdd = action === "add";
-        const actionTitle = isAdd ? "❀ Petals Added (Bulk)" : "❀ Petals Deducted (Bulk)";
-        const logChannel = findChannel(interaction.guild, WALLET_LOG_CHANNEL_NAME);
-
-        for (const uid of userIds) {
-          const w = getWallet(uid);
-          w.petals = isAdd ? (w.petals || 0) + amount : Math.max(0, (w.petals || 0) - amount);
-
-          if (logChannel) {
-            const targetUser = (await client.users.fetch(uid).catch(() => null)) || { id: uid, toString: () => `<@${uid}>` };
-            const desc = `Berjaya ${isAdd ? "menambah" : "menolak"} **${amount.toLocaleString()} ❀ Petals** ${isAdd ? "kepada" : "daripada"} ${targetUser}.`;
-            await logChannel
-              .send({
-                components: [
-                  walletLogBox({ actionTitle, target: targetUser, admin: interaction.user, details: desc, reason, w }),
-                ],
-                flags: V2,
-                allowedMentions: NO_PING,
-              })
-              .catch(() => {});
-          }
-        }
-
-        const mentionList = userIds.map((id) => `<@${id}>`).join(", ");
-        return interaction.reply({
-          content: `✅ Berjaya ${isAdd ? "menambah" : "menolak"} **${amount.toLocaleString()} ❀ Petals** ${isAdd ? "kepada" : "daripada"} **${userIds.length} pemain**: ${mentionList}`,
-          ephemeral: true,
-          allowedMentions: NO_PING,
-        });
-      }
-
-      if (name === "setup-shop") {
-        if (!isAdmin(interaction)) {
-          return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
-        }
-        const bannerUrl = interaction.options.getString("banner_url");
-        if (bannerUrl && !isUrl(bannerUrl)) {
-          return interaction.reply({ content: "❌ Link gambar tidak sah. Mesti bermula dengan https://", ephemeral: true });
-        }
-        await interaction.channel.send({ components: [buildShopPanel(bannerUrl)], flags: V2 });
-        return interaction.reply({ content: "✅ Panel Petals Shop berjaya dihantar!", ephemeral: true });
-      }
-
       if (name === "admin-wallet") {
         if (!isAdmin(interaction)) {
           return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
@@ -456,14 +256,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
           targetWallet.pips = Math.max(0, targetWallet.pips - amount);
           actionTitle = "💠 Pips Deducted";
           actionDesc = `Berjaya menolak **${amount.toLocaleString()} Pips** daripada ${targetUser}.`;
-        } else if (action === "add_petals") {
-          targetWallet.petals = (targetWallet.petals || 0) + amount;
-          actionTitle = "❀ Petals Added";
-          actionDesc = `Berjaya menambah **${amount.toLocaleString()} ❀ Petals** kepada ${targetUser}.`;
-        } else if (action === "deduct_petals") {
-          targetWallet.petals = Math.max(0, (targetWallet.petals || 0) - amount);
-          actionTitle = "❀ Petals Deducted";
-          actionDesc = `Berjaya menolak **${amount.toLocaleString()} ❀ Petals** daripada ${targetUser}.`;
         } else if (action === "add_sponsor") {
           const sponsorCurrency = interaction.options.getString("sponsor_currency") || "coins";
           const coinValue = sponsorCurrency === "pips" ? amount * COINS_PER_PIP : amount;
@@ -512,29 +304,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         bData.config = { channelId: interaction.channel.id, chatChannelId: chatChannel.id, messageId: null };
         const msg = await interaction.channel.send({ components: [buildBirthdayCornerBox(bData)], flags: V2, allowedMentions: NO_PING });
         await saveBirthdayConfig(interaction.channel.id, chatChannel.id, msg.id);
-        await runDailyBirthdayRoutine(client).catch(() => {});
+        await runDailyBirthdayRoutine(client).catch((err) => console.error("Ralat setup-birthday routine:", err));
         return interaction.editReply({
-          content: `✅ **PlatoMy Birthday Corner** berjaya ditetapkan di <#${interaction.channel.id}> (disimpan ke Neon) dan akan auto-refresh setiap jam 12:00 malam!`,
+          content: `✅ **PlatoMy Birthday** berjaya ditetapkan di <#${interaction.channel.id}> (disimpan ke Neon) dan akan auto-refresh setiap jam 12:00 malam!`,
         });
-      }
-
-      if (name === "setup-leaderboard") {
-        if (!isAdmin(interaction)) return interaction.reply({ content: "❌ Anda tidak mempunyai kebenaran Administrator!", ephemeral: true });
-        await interaction.deferReply({ ephemeral: true });
-        const category = interaction.options.getString("category");
-        const meta = LEADERBOARD_CATEGORIES[category] || LEADERBOARD_CATEGORIES.petals;
-        const msg = await interaction.channel.send({ components: [txt(`📊 **${meta.label} sedang dijana... Sila tunggu sebentar.**`)], flags: V2 });
-        await saveLeaderboardConfig(category, interaction.channel.id, msg.id);
-        try {
-          const attachment = await generateLeaderboardImage(category);
-          await msg.edit({ components: [buildLeaderboardBox(category)], files: [attachment], attachments: [], flags: V2 });
-          return interaction.editReply({
-            content: `✅ **${meta.label}** berjaya ditetapkan di <#${interaction.channel.id}> (disimpan ke Neon) dan akan auto-update setiap 30 minit!`,
-          });
-        } catch (err) {
-          console.error("Leaderboard generation error:", err);
-          return interaction.editReply({ content: `❌ Ralat semasa menjana gambar leaderboard: ${err.message}` });
-        }
       }
 
       if (name === "embed-builder") {
@@ -625,16 +398,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isButton()) {
       const id = interaction.customId;
 
-      if (id === "shop_buy_coins" || id === "shop_buy_pips") {
-        const type = id === "shop_buy_coins" ? "coins" : "pips";
-        const w = getWallet(interaction.user.id);
-        return interaction.showModal(buildShopModal(type, w.petals || 0));
-      }
-
-      if (id === "shop_calculator") {
-        return interaction.showModal(buildCalcModal());
-      }
-
       if (id.startsWith("wallet_admin:")) {
         if (!isAdmin(interaction)) {
           return interaction.reply({ content: "❌ Hanya Administrator boleh ubah baki wallet!", ephemeral: true });
@@ -648,7 +411,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           new ActionRowBuilder().addComponents(
             new TextInputBuilder()
               .setCustomId("wa_currency")
-              .setLabel("Jenis (coins / pips / petals / sponsor)")
+              .setLabel("Jenis (coins / pips / sponsor)")
               .setStyle(TextInputStyle.Short)
               .setRequired(true)
               .setPlaceholder("coins")
@@ -693,6 +456,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       if (id.startsWith("bday_sponsor:")) {
         const [, targetId, dateKey] = id.split(":");
+        if (interaction.user.id === targetId) {
+          return interaction.reply({ content: "❌ Anda tidak boleh sponsor hari jadi sendiri!", ephemeral: true });
+        }
         return interaction.showModal(buildBirthdaySponsorModal(targetId, dateKey));
       }
 
@@ -702,9 +468,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
         const [, sponsorId, targetId] = id.split(":");
         const allText = collectText(interaction.message.components).join(NL);
-        const gift = allText.match(/\*\*Prize:\*\*\s*([^\n]+)/)?.[1]?.trim() || "-";
-        const noteMatch = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)\n.*?\*\*Status:\*\*/);
-        const note = noteMatch ? noteMatch[1].trim() : "Tiada";
+        const gift = allText.match(/\*\*Prize:\*\*\s*(.+)/)?.[1]?.trim() || "-";
+        const note = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)(?=
+.*?\*\*Status:\*\*|$)/)?.[1]?.trim() || "Tiada";
 
         const updatedBox = buildSponsorRequestBox({
           sponsorId,
@@ -716,7 +482,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
 
         await interaction.update({
-          components: [updatedBox],
+          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request <@${sponsorId}> for <@${targetId}>! ꪆৎ`), updatedBox],
           flags: V2,
           allowedMentions: NO_PING,
         });
@@ -754,9 +520,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
         const [, sponsorId, targetId] = id.split(":");
         const allText = collectText(interaction.message.components).join(NL);
-        const gift = allText.match(/\*\*Prize:\*\*\s*([^\n]+)/)?.[1]?.trim() || "-";
-        const noteMatch = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)\n.*?\*\*Status:\*\*/);
-        const note = noteMatch ? noteMatch[1].trim() : "Tiada";
+        const gift = allText.match(/\*\*Prize:\*\*\s*(.+)/)?.[1]?.trim() || "-";
+        const note = allText.match(/\*\*Note:\*\*\s*([\s\S]*?)(?=
+.*?\*\*Status:\*\*|$)/)?.[1]?.trim() || "Tiada";
 
         const closedBox = buildSponsorRequestBox({
           sponsorId,
@@ -769,7 +535,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
 
         await interaction.update({
-          components: [closedBox],
+          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request <@${sponsorId}> for <@${targetId}>! ꪆৎ`), closedBox],
           flags: V2,
           allowedMentions: NO_PING,
         });
@@ -995,87 +761,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     // ===== MODAL =====
     if (interaction.isModalSubmit()) {
-      if (interaction.customId === "shop_calc_modal") {
-        const rawType = interaction.fields.getTextInputValue("calc_type").trim().toLowerCase();
-        const amount = parseFloat(interaction.fields.getTextInputValue("calc_amount").trim());
-
-        let type = null;
-        if (["petal", "petals"].includes(rawType)) type = "petals";
-        else if (["coin", "coins", "plato coin", "plato coins"].includes(rawType)) type = "coins";
-        else if (["pip", "pips"].includes(rawType)) type = "pips";
-
-        if (!type) {
-          return interaction.reply({ content: "❌ Jenis tidak sah! Sila taip `petals`, `coins`, atau `pips`.", ephemeral: true });
-        }
-        if (isNaN(amount) || amount <= 0) {
-          return interaction.reply({ content: "❌ Jumlah mesti nombor lebih daripada 0.", ephemeral: true });
-        }
-
-        const w = getWallet(interaction.user.id);
-        return interaction.reply({
-          components: [buildCalcResultBox(type, amount, w.petals || 0)],
-          flags: V2_EPHEMERAL,
-          allowedMentions: NO_PING,
-        });
-      }
-
-      if (interaction.customId.startsWith("shop_modal:")) {
-        const type = interaction.customId.split(":")[1];
-        const amount = parseInt(interaction.fields.getTextInputValue("shop_amount").trim(), 10);
-        if (isNaN(amount) || amount <= 0) {
-          return interaction.reply({ content: "❌ Jumlah tidak sah! Sila masukkan nombor lebih daripada 0.", ephemeral: true });
-        }
-
-        const rate = type === "coins" ? PETALS_PER_COIN : PETALS_PER_PIP;
-        const cost = amount * rate;
-        const w = getWallet(interaction.user.id);
-
-        if ((w.petals || 0) < cost) {
-          return interaction.reply({
-            content: [
-              "❌ **❀ Petals tidak mencukupi!**",
-              `Anda perlukan **${cost.toLocaleString()} ❀ Petals**, tetapi baki anda cuma **${(w.petals || 0).toLocaleString()} ❀ Petals**.`,
-            ].join(NL),
-            ephemeral: true,
-          });
-        }
-
-        w.petals -= cost;
-        if (type === "coins") w.coins += amount;
-        else w.pips += amount;
-
-        await interaction.reply({
-          components: [buildShopReceiptBox({ type, amount, cost, w })],
-          flags: V2_EPHEMERAL,
-          allowedMentions: NO_PING,
-        });
-
-        const logChannel = findChannel(interaction.guild, WALLET_LOG_CHANNEL_NAME);
-        if (logChannel) {
-          const itemStr =
-            type === "coins"
-              ? `**${amount.toLocaleString()}** ${SHOP_COINS_EMOJI} **Plato Coins**`
-              : `**${amount.toLocaleString()}** ${SHOP_PIPS_EMOJI} **Pips**`;
-          await logChannel
-            .send({
-              components: [
-                walletLogBox({
-                  actionTitle: "❀ Petals Shop Redeem",
-                  target: interaction.user,
-                  admin: interaction.user,
-                  details: `Tebus ${itemStr} dengan **${cost.toLocaleString()} ❀ Petals**.`,
-                  reason: "Petals Shop Exchange",
-                  w,
-                }),
-              ],
-              flags: V2,
-              allowedMentions: NO_PING,
-            })
-            .catch(() => {});
-        }
-        return;
-      }
-
       if (interaction.customId.startsWith("wallet_admin_modal:")) {
         if (!isAdmin(interaction)) {
           return interaction.reply({ content: "❌ Hanya Administrator boleh ubah baki wallet!", ephemeral: true });
@@ -1085,8 +770,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const amount = parseInt(interaction.fields.getTextInputValue("wa_amount").trim(), 10);
         const reason = interaction.fields.getTextInputValue("wa_reason").trim() || "Tiada sebab dinyatakan";
 
-        if (!["coins", "pips", "petals", "sponsor"].includes(currency)) {
-          return interaction.reply({ content: "❌ Jenis tidak sah! Sila taip `coins`, `pips`, `petals`, atau `sponsor`.", ephemeral: true });
+        if (!["coins", "pips", "sponsor"].includes(currency)) {
+          return interaction.reply({ content: "❌ Jenis tidak sah! Sila taip `coins`, `pips`, atau `sponsor`.", ephemeral: true });
         }
         if (isNaN(amount) || amount <= 0) {
           return interaction.reply({ content: "❌ Jumlah mesti nombor lebih daripada 0.", ephemeral: true });
@@ -1105,10 +790,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
           w.pips = mode === "add" ? w.pips + amount : Math.max(0, w.pips - amount);
           actionTitle = mode === "add" ? "💠 Pips Added" : "💠 Pips Deducted";
           actionDesc = `Berjaya ${mode === "add" ? "menambah" : "menolak"} **${amount.toLocaleString()} Pips** ${mode === "add" ? "kepada" : "daripada"} ${targetUser}.`;
-        } else if (currency === "petals") {
-          w.petals = mode === "add" ? (w.petals || 0) + amount : Math.max(0, (w.petals || 0) - amount);
-          actionTitle = mode === "add" ? "❀ Petals Added" : "❀ Petals Deducted";
-          actionDesc = `Berjaya ${mode === "add" ? "menambah" : "menolak"} **${amount.toLocaleString()} ❀ Petals** ${mode === "add" ? "kepada" : "daripada"} ${targetUser}.`;
         } else if (currency === "sponsor") {
           if (mode === "add") {
             w.sponsorTotal += amount;
@@ -1143,55 +824,84 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       if (interaction.customId === "birthday_modal") {
+        await interaction.deferReply({ ephemeral: true });
+
         const day = parseInt(interaction.fields.getTextInputValue("bday_day").trim(), 10);
         const month = parseInt(interaction.fields.getTextInputValue("bday_month").trim(), 10);
         const maxDaysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
         if (isNaN(month) || month < 1 || month > 12 || isNaN(day) || day < 1 || day > maxDaysInMonth[month - 1]) {
-          return interaction.reply({ content: "❌ Tarikh tidak sah! Sila masukkan Day (1–31) dan Month (1–12) yang betul.", ephemeral: true });
+          return interaction.editReply({ content: "❌ Tarikh tidak sah! Sila masukkan Day (1–31) dan Month (1–12) yang betul." });
         }
+
         const bData = await getBirthdayData();
         const prev = bData.users[interaction.user.id];
-        const celebratedYear = prev && prev.day === day && prev.month === month ? prev.celebratedYear : null;
-        await saveUserBirthday(interaction.user.id, day, month, celebratedYear);
+        await saveUserBirthday(interaction.user.id, day, month, null);
 
         const replyMsg = prev
           ? `🎂 Tarikh hari lahir anda telah dikemas kini dari **${formatDayMonth(prev.day, prev.month)}** kepada **${formatDayMonth(day, month)}**!`
           : `🎂 Hari lahir anda telah didaftarkan pada **${formatDayMonth(day, month)}**!`;
-        await interaction.reply({ content: replyMsg, ephemeral: true });
-        await runDailyBirthdayRoutine(client).catch(() => refreshBirthdayBoard(client));
+        await interaction.editReply({ content: replyMsg });
+
+        await runDailyBirthdayRoutine(client).catch((err) => {
+          console.error("Ralat runDailyBirthdayRoutine:", err);
+          return refreshBirthdayBoard(client);
+        });
         return;
       }
 
       if (interaction.customId.startsWith("bday_secret_wish_modal:")) {
         const [, targetId, dateKey] = interaction.customId.split(":");
         const rawWish = interaction.fields.getTextInputValue("sw_message");
-        const check = filterSecretWish(rawWish);
-        if (!check.ok) {
-          return interaction.reply({ content: `❌ ${check.reason}`, ephemeral: true });
+        const checked = filterSecretWish(rawWish);
+        if (!checked.ok) {
+          return interaction.reply({ content: `❌ ${checked.reason}`, ephemeral: true });
         }
 
         await recordSecretWish({
           dateKey,
           targetId,
           senderId: interaction.user.id,
-          message: check.text,
+          message: checked.text,
         });
 
-        return interaction.reply({
-          content: "💌 Secret wish anda berjaya disimpan! Ia akan dihantar secara rahsia pada jam 9:00 malam.",
+        await interaction.reply({
+          content: "💌 Secret Wish anda telah disimpan secara rahsia! Ia akan dihantar pada jam 9:00 malam (MYT). <a:a_sparkle7:1563423627263877200>",
           ephemeral: true,
         });
+
+        const logChannel = findChannel(interaction.guild, WALLET_LOG_CHANNEL_NAME);
+        if (logChannel) {
+          const logLines = [
+            `<a:PinkArrow:1549417772726095973> **From:** ${interaction.user} (\`${interaction.user.id}\`)`,
+            `<a:PinkArrow:1549417772726095973> **For:** <@${targetId}> (\`${targetId}\`)`,
+            `💌 **Wishes:** ${checked.text}`,
+          ].join(NL);
+          await logChannel
+            .send({
+              components: [info("<:pinkbow:1563423584624582779> Secret Wish Log (Staf Sahaja)", logLines, `Today at ${getMalaysiaTime()}`)],
+              flags: V2,
+              allowedMentions: NO_PING,
+            })
+            .catch(() => {});
+        }
+        return;
       }
 
       if (interaction.customId.startsWith("bday_sponsor_modal:")) {
         const [, targetId] = interaction.customId.split(":");
+        if (interaction.user.id === targetId) {
+          return interaction.reply({ content: "❌ Anda tidak boleh sponsor hari jadi sendiri!", ephemeral: true });
+        }
+
         const gift = interaction.fields.getTextInputValue("bs_gift").trim();
         const note = interaction.fields.getTextInputValue("bs_note").trim();
 
         const sponsorChannel = await client.channels.fetch(BIRTHDAY_SPONSOR_CHANNEL_ID).catch(() => null);
         if (!sponsorChannel?.isTextBased()) {
-          return interaction.reply({ content: "❌ Channel sponsor birthday tidak dijumpai.", ephemeral: true });
+          return interaction.reply({ content: "❌ Channel sponsor tidak dijumpai.", ephemeral: true });
         }
+
+        await interaction.deferReply({ ephemeral: true });
 
         const sponsorBox = buildSponsorRequestBox({
           sponsorId: interaction.user.id,
@@ -1201,26 +911,31 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
 
         let dest = sponsorChannel;
-        if (typeof sponsorChannel.threads?.create === "function") {
-          const thread = await sponsorChannel.threads
-            .create({
-              name: `🎁・sponsor-${interaction.user.username}`.slice(0, 100),
-              autoArchiveDuration: 1440,
-              reason: `Birthday sponsor request by ${interaction.user.tag}`,
-            })
-            .catch(() => null);
-          if (thread) dest = thread;
+        let thread = null;
+        try {
+          thread = await sponsorChannel.threads.create({
+            name: `ꪆৎ・sponsor-${interaction.user.username}`.slice(0, 100),
+            type: ChannelType.PrivateThread,
+            invitable: false,
+            autoArchiveDuration: 1440,
+            reason: `Birthday Sponsor request by ${interaction.user.tag}`,
+          });
+          await thread.members.add(interaction.user.id).catch(() => {});
+          dest = thread;
+        } catch (err) {
+          console.error("Gagal cipta private thread sponsor:", err);
         }
 
         await dest.send({
-          components: [sponsorBox],
+          components: [txt(`<a:pinkgift:1574295305996869702> Sponsor Request ${interaction.user} for <@${targetId}>! ꪆৎ`), sponsorBox],
           flags: V2,
-          allowedMentions: NO_PING,
+          allowedMentions: { users: [interaction.user.id] },
         });
 
-        return interaction.reply({
-          content: "✅ Permintaan Sponsor Birthday anda telah dihantar kepada Admin!",
-          ephemeral: true,
+        return interaction.editReply({
+          content: thread
+            ? `✅ Permintaan Sponsor Birthday anda telah dihantar! Sila semak di ${thread}.`
+            : `✅ Permintaan Sponsor Birthday anda telah dihantar ke <#${BIRTHDAY_SPONSOR_CHANNEL_ID}>!`,
         });
       }
 
