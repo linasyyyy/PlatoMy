@@ -6,7 +6,7 @@ import {
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
 } from "discord.js";
-import { V2, NO_PING, getMalaysiaTime, txt } from "./utils.js";
+import { V2, NO_PING, getMalaysiaTime, sep, txt } from "./utils.js";
 
 const CONFIG_PATH = "./leaderboard-config.json";
 
@@ -187,15 +187,27 @@ export async function generateSponsorLeaderboardImage(client, wallets) {
   return canvas.toBuffer("image/png");
 }
 
+function getNextMidnightMYTUnix() {
+  const mytOffset = 8 * 3600 * 1000;
+  const nowMyt = new Date(Date.now() + mytOffset);
+  const nextMidnightUtcMs =
+    Date.UTC(nowMyt.getUTCFullYear(), nowMyt.getUTCMonth(), nowMyt.getUTCDate() + 1, 0, 0, 0) - mytOffset;
+  return Math.floor(nextMidnightUtcMs / 1000);
+}
+
 function buildSponsorLeaderboardBox() {
+  const midnightUnix = getNextMidnightMYTUnix();
   return new ContainerBuilder()
     .addMediaGalleryComponents(
       new MediaGalleryBuilder().addItems(
         new MediaGalleryItemBuilder().setURL("attachment://sponsor-leaderboard.png")
       )
     )
+    .addSeparatorComponents(sep())
     .addTextDisplayComponents(
-      txt(`-# 🌸 All-Time Sponsor Leaderboard • Auto-refresh setiap hari jam 12:00 malam (${getMalaysiaTime()} MYT)`)
+      txt(
+        `-# <a:PinkArrow:1549417772726095973>  Auto-refresh setiap hari jam <t:${midnightUnix}:t>`
+      )
     );
 }
 
